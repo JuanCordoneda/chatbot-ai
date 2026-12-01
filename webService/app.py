@@ -4164,6 +4164,12 @@ AGENTE_HASTA_H = int(os.environ.get("AGENTE_HASTA_H", "24"))
 AGENTE_MAX_HORAS = int(os.environ.get("AGENTE_MAX_HORAS", "12"))
 # Cuánto se espera a que el openAIService termine de generar un post.
 AGENTE_GEN_TIMEOUT = int(os.environ.get("AGENTE_GEN_TIMEOUT", "420"))
+# De dónde se sacan los posts nuevos: "meta" = API oficial (Business Discovery,
+# common/meta_ig.py), sin cookies ni cuentas nuestras; "ig" = las sesiones del
+# scraper del openAIService. Por defecto Meta: mirar perfiles cada 15 min con
+# las cuentas del scraper arriesga que Instagram las frene, y con ellas el
+# generador de todos los vendedores.
+AGENTE_FUENTE = os.environ.get("AGENTE_FUENTE", "meta").strip().lower()
 
 
 def _ahora_ar():
@@ -4346,6 +4352,9 @@ def _agente_procesar_post(post, cliente, ag):
 # ── Revisión de perfiles ────────────────────────────────────────────────────
 
 def _agente_ultimos_posts(username):
+    if AGENTE_FUENTE != "ig":
+        from common import meta_ig
+        return meta_ig.ultimos_posts(username)
     from common.interno import token as _token_interno
     r = requests.get(f"{OPENAI_SERVICE_URL}/interno/ig/ultimos_posts",
                      params={"username": username},
@@ -4375,11 +4384,16 @@ def _agente_revisar_cuenta(ag):
             posts = _agente_ultimos_posts(ig)
         except Exception as e:
             errores.append(f"@{ig}: {e}")
+            # Token vencido, sin configurar o rate limit: los demás perfiles
+            # van a dar lo mismo, y seguir pidiendo empeora el rate limit.
+            if getattr(e, "motivo", "") in ("token", "config", "rate_limit"):
+                break
             continue
         finally:
-            # Espaciado entre perfiles: 20 pedidos seguidos a Instagram desde
-            # la misma cuenta son lo que dispara un checkpoint.
-            time.sleep(_random.uniform(3, 8))
+            # Espaciado entre perfiles: con las cookies del scraper, 20 pedidos
+            # seguidos desde la misma cuenta son lo que dispara un checkpoint.
+            # La API de Meta no lo necesita.
+            time.sleep(_random.uniform(3, 8) if AGENTE_FUENTE == "ig" else 0.3)
         ya = _repo.shortcodes_vistos(account_id, [p["shortcode"] for p in posts])
         for p in sorted(posts, key=lambda x: x.get("taken_at") or 0):
             if p["shortcode"] in ya:
@@ -4395,15 +4409,18 @@ def _agente_revisar_cuenta(ag):
             print(f"[agente] post nuevo de @{ig}: {p['url']}", flush=True)
             _agente_procesar_post(fila, c, ag)
     _repo.guardar_auto_agente(account_id, ultimo_error="\n".join(errores))
-    if clientes and len(errores) == len(clientes):
-        # Ningún perfil se pudo leer: es la sesión de Instagram del server, no
-        # los clientes. Se avisa al admin una vez por hora, no en cada vuelta.
+    ciego = errores and (len(errores) == len(clientes)
+                         or any(x in errores[-1] for x in ("token", "META_IG", "rate limit")))
+    if ciego:
+        # No es un cliente: es la fuente (token de Meta o sesión de Instagram).
+        # Se avisa al admin una vez por hora, no en cada vuelta.
         if time.time() - _agente_ciego_avisado.get(account_id, 0) > 3600:
             _agente_ciego_avisado[account_id] = time.time()
             from common import aviso
-            aviso.enviar(f"El agente de la cuenta {account_id} no pudo leer ningún "
-                         f"perfil de Instagram ({errores[0]}). Revisá las sesiones "
-                         "en /admin → Instagram.", etiqueta="agente")
+            donde = ("el token de Meta (META_IG_TOKEN)" if AGENTE_FUENTE != "ig"
+                     else "las sesiones en /admin → Instagram")
+            aviso.enviar(f"El agente de la cuenta {account_id} no puede leer los "
+                         f"perfiles ({errores[-1]}). Revisá {donde}.", etiqueta="agente")
     if errores:
         print(f"[agente] cuenta {account_id}: {len(errores)} perfil(es) sin leer: "
               f"{errores[:3]}", flush=True)

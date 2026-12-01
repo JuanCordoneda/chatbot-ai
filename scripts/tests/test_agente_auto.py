@@ -96,6 +96,60 @@ flojo = A.ordenes_de_rangos({"likes": [{"min": 1000, "max": 2000}]}, cat, {}, "u
                             datetime(2026, 12, 1), bajon={"pct_min": 50, "pct_max": 60}, rng=rng)
 check("post flojo: % del mínimo", 500 <= int(flojo[0]["cantidad"]) <= 600)
 
+# ── 1b. Meta (Business Discovery) ───────────────────────────────────────────
+print("API de Meta")
+from common import meta_ig                                          # noqa: E402
+
+
+class _MetaResp:
+    def __init__(self, data, status=200):
+        self._d, self.status_code = data, status
+
+    def json(self):
+        return self._d
+
+
+class _MetaHttp:
+    def __init__(self, data, status=200):
+        self.data, self.status, self.pedidos = data, status, []
+
+    def get(self, url, params=None, timeout=None):
+        self.pedidos.append((url, params))
+        return _MetaResp(self.data, self.status)
+
+
+os.environ.update(META_IG_TOKEN="tok", META_IG_USER_ID="178")
+http = _MetaHttp({"business_discovery": {"media": {"data": [
+    {"permalink": "https://www.instagram.com/reel/DAbc_1/", "timestamp": "2026-12-01T18:00:00+0000",
+     "media_type": "VIDEO", "media_product_type": "REELS"},
+    {"permalink": "https://www.instagram.com/p/XyZ-2/", "timestamp": "2026-11-30T10:00:00+0000",
+     "media_type": "CAROUSEL_ALBUM", "media_product_type": "FEED"},
+    {"permalink": None}]}, "id": "178"}})
+ps = meta_ig.ultimos_posts("@Cliente1", http=http)
+check("pide business_discovery del usuario en minúscula",
+      "business_discovery.username(cliente1)" in http.pedidos[0][1]["fields"]
+      and http.pedidos[0][0].endswith("/178"), http.pedidos)
+check("reel con su shortcode y fecha", ps[0] == {
+    "shortcode": "DAbc_1", "url": "https://www.instagram.com/reel/DAbc_1/",
+    "taken_at": datetime(2026, 12, 1, 18, tzinfo=timezone.utc).timestamp(), "es_video": True}, ps[0])
+check("carrusel como post, y sin permalink se saltea",
+      len(ps) == 2 and ps[1]["url"] == "https://www.instagram.com/p/XyZ-2/" and not ps[1]["es_video"])
+for data, motivo in (
+        ({"error": {"code": 110, "error_subcode": 2207013, "message": "Cannot be found"}}, "no_business"),
+        ({"error": {"code": 190, "message": "Session has expired"}}, "token"),
+        ({"error": {"code": 4, "message": "Application request limit reached"}}, "rate_limit")):
+    try:
+        meta_ig.ultimos_posts("x", http=_MetaHttp(data, 400))
+        check(f"error {motivo}", False, "no levantó")
+    except meta_ig.MetaError as e:
+        check(f"error {motivo}", e.motivo == motivo, (e.motivo, str(e)))
+os.environ.pop("META_IG_TOKEN")
+try:
+    meta_ig.ultimos_posts("x", http=http)
+    check("sin token no pide nada", False)
+except meta_ig.MetaError as e:
+    check("sin token no pide nada", e.motivo == "config" and len(http.pedidos) == 1)
+
 # ── 2. Base ─────────────────────────────────────────────────────────────────
 models.Base.metadata.create_all(db.engine)
 with db.session_scope() as s:
