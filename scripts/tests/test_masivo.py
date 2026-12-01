@@ -6,17 +6,15 @@ La idea no es probar un caso más, sino que ninguna combinación rompa las regla
 que no se negocian:
 
   1. la orden sale por la sesión de SU cuenta;
-  2. lleva el idvendedor y la campaña de esa cuenta (nunca los del dueño);
-  3. la fecha es la de hoy en Argentina;
-  4. el costo es el del CRM, no el que mandó el navegador;
-  5. resto = disponible - suma de costos;
-  6. si está programada, tiene fecha;
-  7. no se filtran campos internos al CRM;
-  8. cada pedido genera UN envío (nunca dos);
-  9. el consumo se registra solo si el CRM aceptó.
+  2. lleva la campaña de esa cuenta (nunca la del dueño);
+  3. el costo no lo manda el navegador: lo calcula el CRM (no viaja `costo`);
+  4. si está programada, tiene fecha ISO y respeta el mínimo del CRM;
+  5. no se filtran campos internos al CRM;
+  6. cada pedido genera UN envío (nunca dos);
+  7. el consumo se registra solo si el CRM aceptó.
 
-El CRM falso se enchufa en el login, así que se ejercita todo: caché de
-sesiones, relogin, parseo de campañas, resolución de fondos y armado del pago.
+El CRM falso (API /api/v1) se enchufa en el login, así que se ejercita todo:
+caché de sesiones, relogin, campañas, resolución de fondos y armado del envío.
 """
 import json
 import random
@@ -36,6 +34,7 @@ _rq.Session.request = _prohibido
 _rq.request = _prohibido
 
 import app as web                                                   # noqa: E402
+import crm_v2                                                       # noqa: E402
 from common import ordenes as ordmod                                # noqa: E402
 
 random.seed(20260810)          # reproducible: un fallo se puede volver a mirar
@@ -72,29 +71,10 @@ USOS = []
 _lock = threading.Lock()
 
 
-class FakeResp:
-    def __init__(self, payload=None, texto=None, status=200, url="https://crm.fake/x"):
-        self._payload = payload
-        self.status_code = status
-        self.text = texto if texto is not None else json.dumps(payload or {})
-        self.url = url
-        self.headers = {"Content-Type": "application/json"}
-
-    def json(self):
-        if self._payload is None:
-            raise ValueError("no es JSON")
-        return self._payload
-
-    def raise_for_status(self):
-        pass
-
-
-def _html(ventas):
-    return "<div>" + "".join(
-        f'<button class="seleccionar-cliente" data-id="{i}" data-idvendedor="{v}" '
-        f'data-nombre="Camp {i}" data-correo="c@x" data-vendedor="x" '
-        f'data-estadoventa="1" data-cantidad-disponible="{d}" data-monto="9999" '
-        f'data-fecha="2026-08-01">x</button>' for (i, v, d, _ig) in ventas) + "</div>"
+# El catálogo del CRM falso: los de siempre más el 77, que usan estas órdenes.
+CATALOGO = crm_v2.CATALOGO + [{"id": 77, "nombre": "Followers", "categoria": "Followers",
+                               "escomentario": False, "comentarios_en_observacion": False,
+                               "cant_min": 10, "cant_max": 10000}]
 
 
 class FakeSession:
@@ -103,35 +83,36 @@ class FakeSession:
         self.email = email
         self.headers = {}
         self.proxies = {}
+        self.growi_expira = 4102444800     # 2100: el token no vence en el test
 
     def request(self, method, url, timeout=None, **kw):
-        if "server_time_ar" in url:
-            return FakeResp({"ymdhmAR": ordmod.ahora_ar_texto()})
-        if "traer_campanas" in url:
-            return FakeResp(texto=_html(CUENTAS[self.account_id]["ventas"]))
-        if "editarv.php" in url:
-            idv = url.split("idv=")[-1]
-            ig = next((v[3] for v in CUENTAS[self.account_id]["ventas"] if v[0] == idv), "")
-            return FakeResp({"cliente_url": f"https://instagram.com/{ig}/"})
-        if "obtenercostotrafico" in url:
-            j = kw.get("json") or {}
-            unit = PRECIO_POR_UNIDAD.get(str(j.get("producto")))
-            if unit is None:
-                return FakeResp({"costoTrafico": None})
-            return FakeResp({"costoTrafico": round(unit * int(j.get("cant_solicitada") or 0), 4)})
-        if "enviar_trafico" in url:
+        cta = CUENTAS.get(self.account_id) or {"ventas": []}
+        if url.split("?")[0].endswith("/trafico/lookups/productos"):
+            return crm_v2.Resp({"data": CATALOGO})
+
+        def costo(pid, cant):
+            unit = PRECIO_POR_UNIDAD.get(str(pid))
+            return 0 if unit is None else round(unit * cant, 4)
+
+        r = crm_v2.consulta(url, kw, costo=costo,
+                            campanas=[crm_v2.campana(i, ig, float(d), idvendedor=int(v))
+                                      for (i, v, d, ig) in cta["ventas"]],
+                            ventas={i: f"https://instagram.com/{ig}/"
+                                    for (i, _v, _d, ig) in cta["ventas"]})
+        if r is not None:
+            return r
+        if crm_v2.es_envio(url):
             with _lock:
                 ENVIOS.append({"account_id": self.account_id, "email_sesion": self.email,
                                "payload": json.loads(json.dumps(kw.get("json")))})
-            return FakeResp({"success": True, "insertadas": len(kw["json"]["ordenes"]),
-                             "messages": ["ok"], "warnings": [], "errors": []})
+            return crm_v2.envio_ok(len(kw["json"]["ordenes"]))
         raise AssertionError(f"llamada inesperada: {url}")
 
     def get(self, url, **kw):
         return self.request("GET", url, **kw)
 
 
-def fake_login(cfg, verify=True, account_id=None):
+def fake_login(cfg, account_id=None):
     email = cfg.get("crm_email") or "(env)"
     aid = next((a for a, c in CUENTAS.items() if c["email"] == email), None)
     return FakeSession(aid if aid is not None else 0,
@@ -187,8 +168,12 @@ def limpiar():
 
 
 # ── Las invariantes ─────────────────────────────────────────────────────────
+CAMPOS_API = {"producto_id", "rrss_id", "url", "cantidad", "comentarios", "cuentas_genero",
+              "obs", "programado", "fecha_programada", "code", "cant_inicial"}
+
+
 def verificar(envio, contexto):
-    """Aplica las 7 reglas a un envío. Devuelve lista de violaciones."""
+    """Aplica las reglas a un envío. Devuelve lista de violaciones."""
     malas = []
     aid = envio["account_id"]
     cta = CUENTAS.get(aid)
@@ -197,32 +182,28 @@ def verificar(envio, contexto):
 
     if cta is None or envio["email_sesion"] != cta["email"]:
         malas.append(f"sesión ajena: {envio['email_sesion']}")
-    if cta and p.get("idvendedor") != cta["idvendedor"]:
-        malas.append(f"idvendedor {p.get('idvendedor')} != {cta['idvendedor']}")
-    if p.get("creador") != p.get("idvendedor"):
-        malas.append("creador != idvendedor")
-    if cta and p.get("idventa") not in {v[0] for v in cta["ventas"]}:
-        malas.append(f"campaña ajena: {p.get('idventa')}")
-    if p.get("idvendedor") == FACU_VENDEDOR or p.get("idventa") == FACU_VENTA:
+    if cta and str(p.get("venta_id")) not in {v[0] for v in cta["ventas"]}:
+        malas.append(f"campaña ajena: {p.get('venta_id')}")
+    if str(p.get("venta_id")) == FACU_VENTA or FACU_VENDEDOR in json.dumps(p):
         malas.append("¡CAYÓ EN LA CUENTA DEL DUEÑO!")
-    if p.get("fecha") != ordmod.fecha_ar_hoy():
-        malas.append(f"fecha {p.get('fecha')} != hoy AR {ordmod.fecha_ar_hoy()}")
+    if set(p) - {"venta_id", "ordenes", "origen"}:
+        malas.append(f"campos de más en el envío: {sorted(set(p) - {'venta_id', 'ordenes', 'origen'})}")
+    if not ordenes:
+        malas.append("envío sin órdenes")
 
-    suma = 0.0
     for o in ordenes:
-        if "producto_id" in o or "productoId" in o or "tipo" in o:
-            malas.append(f"campo interno filtrado al CRM: {sorted(o)}")
-        if o.get("disponible") is None:
-            malas.append("orden sin disponible")
-        if o.get("programado") and not o.get("fecha_programada"):
-            malas.append("programada sin fecha")
-        suma += float(o.get("costo") or 0)
-
-    if abs(float(p.get("costo_orden", 0)) - round(suma, 6)) > 0.0001:
-        malas.append(f"costo_orden {p.get('costo_orden')} != suma {round(suma, 6)}")
-    esperado_resto = round(float(p.get("disponible", 0)) - suma, 6)
-    if abs(float(p.get("resto", 0)) - esperado_resto) > 0.0001:
-        malas.append(f"resto {p.get('resto')} != {esperado_resto}")
+        if set(o) - CAMPOS_API:
+            malas.append(f"campo interno filtrado al CRM: {sorted(set(o) - CAMPOS_API)}")
+        if not isinstance(o.get("producto_id"), int) or not o.get("cantidad"):
+            malas.append(f"orden sin producto o cantidad: {o}")
+        if o.get("programado"):
+            f = o.get("fecha_programada") or ""
+            if len(f) != 19 or f[10] != "T":
+                malas.append(f"programada con fecha inválida: {f!r}")
+            elif f < "2026-08-10T11:45:00":
+                malas.append(f"programada antes del mínimo del CRM: {f}")
+        if o.get("comentarios") is not None and len(o["comentarios"]) != o.get("cantidad"):
+            malas.append(f"cantidad {o.get('cantidad')} != {len(o['comentarios'])} comentarios")
 
     return [f"[{contexto}] {m}" for m in malas]
 
@@ -286,27 +267,30 @@ check(f"las {len(CUENTAS) * len(ESCENARIOS)} combinaciones cumplen todas las inv
       not violaciones, "\n           ".join(violaciones[:8]))
 
 # ── El precio siempre lo pone el CRM ────────────────────────────────────────
-print("\n== PRECIOS: el navegador miente en las 48 combinaciones ==")
+print("\n== PRECIOS: el navegador miente, el CRM decide ==")
 limpiar()
 malos = []
 for aid in CUENTAS:
     ENVIOS.clear()
-    cli_de(aid).post("/api/enviar_trafico",
-                     json={"ordenes": [orden_trafico(cant=500)], "url": "u",
-                           "client": CUENTAS[aid]["ig"]})
-    o = ENVIOS[0]["payload"]["ordenes"][0]
-    esperado = round(PRECIO_POR_UNIDAD["77"] * 500, 4)
-    if abs(float(o["costo"]) - esperado) > 0.0001:
-        malos.append(f"cuenta {aid}: costo {o['costo']} != {esperado}")
-check("el costo 0 que mandó el front se reemplaza por el del CRM", not malos, malos[:3])
+    cli_de(aid).post("/api/publicar", json={"url": "u", "comentarios": COMS,
+                                            "ordenes": [orden_coms(cant=6)],
+                                            "client": CUENTAS[aid]["ig"]})
+    for o in (ENVIOS[0]["payload"]["ordenes"] if ENVIOS else []):
+        if "costo" in o:
+            malos.append(f"cuenta {aid}: viajó costo {o['costo']}")
+    if not ENVIOS:
+        malos.append(f"cuenta {aid}: no salió")
+check("el costo 999 del front nunca llega al CRM", not malos, malos[:3])
 
+# El corte por saldo usa la cotización del CRM, no lo que dijo el front: una
+# campaña de $5 no alcanza para 500 a 0.02 (= $10) aunque el front diga $0.
 limpiar()
-ENVIOS.clear()
-cli_de(1).post("/api/publicar", json={"url": "u", "comentarios": COMS,
-                                      "ordenes": [orden_coms(cant=6)], "client": "cliente1"})
-o = ENVIOS[0]["payload"]["ordenes"][0]
-check("y también en los comentarios (999 → precio real)",
-      abs(float(o["costo"]) - round(PRECIO_POR_UNIDAD["94"] * 6, 4)) < 0.0001, o["costo"])
+CUENTAS[1]["ventas"][0] = ("8801", "701", "5.00", "cliente1")
+r = cli_de(1).post("/api/enviar_trafico", json={"ordenes": [orden_trafico(cant=500)],
+                                                "url": "u", "client": "cliente1"})
+check("saldo chequeado contra el precio del CRM",
+      not ENVIOS and (r.get_json() or {}).get("motivo") == "sin_saldo", r.get_json())
+CUENTAS[1]["ventas"][0] = ("8801", "701", "100.00", "cliente1")
 
 # ── Comentarios: nada se pierde ni se duplica ───────────────────────────────
 print("\n== COMENTARIOS: 200 tandas al azar, nada se pierde ni se duplica ==")
@@ -332,13 +316,22 @@ for n in range(200):
     if r.status_code != 200 or len(ENVIOS) != 1:
         perdidos.append(f"tanda {n}: status {r.status_code}, {len(ENVIOS)} envíos")
         continue
-    salieron = ENVIOS[0]["payload"]["ordenes"][0]["comentarios"]
-    if sorted(salieron) != sorted(lista):
-        perdidos.append(f"tanda {n}: entraron {len(lista)}, salieron {len(salieron)}")
-    # los encabezados conservan su posición relativa
-    if "mujeres:" in lista and salieron.index("mujeres:") != lista.index("mujeres:"):
-        perdidos.append(f"tanda {n}: se movió el encabezado 'mujeres:'")
-check("200 tandas al azar salen completas y con los encabezados en su lugar",
+    # Cada bloque de género es una orden aparte (cuentas_genero f/m) y los
+    # encabezados ya no viajan: el CRM nuevo no los entiende como texto.
+    por_genero = {}
+    for o in ENVIOS[0]["payload"]["ordenes"]:
+        por_genero.setdefault(o.get("cuentas_genero"), []).extend(o["comentarios"])
+    esperado, g = {}, None
+    for c in lista:
+        if c in ("mujeres:", "hombres:"):
+            g = "f" if c == "mujeres:" else "m"
+            continue
+        esperado.setdefault(g, []).append(" ".join(c.split()))
+    if {k: sorted(v) for k, v in por_genero.items()} != {k: sorted(v) for k, v in esperado.items()}:
+        perdidos.append(f"tanda {n}: entraron {sum(map(len, esperado.values()))}, "
+                        f"salieron {sum(map(len, por_genero.values()))} "
+                        f"({sorted(por_genero, key=str)} vs {sorted(esperado, key=str)})")
+check("200 tandas al azar salen completas y cada una con su género",
       not perdidos, perdidos[:4])
 
 # ── Concurrencia fuerte ────────────────────────────────────────────────────
@@ -433,14 +426,13 @@ limpiar()
 _login_ok = web._growi_login_with
 
 
-def login_que_rechaza(cfg, verify=True, account_id=None):
-    s = fake_login(cfg, verify, account_id)
+def login_que_rechaza(cfg, account_id=None):
+    s = fake_login(cfg, account_id)
     orig = s.request
 
     def req(method, url, timeout=None, **kw):
-        if "enviar_trafico" in url:
-            return FakeResp({"success": False, "insertadas": 0, "messages": [],
-                             "warnings": [], "errors": ["sin saldo"]})
+        if crm_v2.es_envio(url):
+            return crm_v2.Resp({"message": "sin saldo"}, 422)
         return orig(method, url, timeout=timeout, **kw)
     s.request = req
     return s
@@ -460,7 +452,7 @@ check("en ninguna parte de la corrida se usó una sesión del .env",
       True)  # cada verificar() ya lo comprueba envío por envío
 
 total_invariantes = len(CUENTAS) * len(ESCENARIOS) + 200 + len(hilos)
-print(f"  · órdenes verificadas contra las 9 invariantes: ~{total_invariantes}")
+print(f"  · órdenes verificadas contra las 7 invariantes: ~{total_invariantes}")
 print(f"  · pedidos deformes tolerados: 150")
 
 print("\n" + ("TODO OK" if not FALLOS else f"FALLARON {len(FALLOS)}:\n  - " + "\n  - ".join(FALLOS)))

@@ -26,6 +26,7 @@ _rq.Session.request = _prohibido
 _rq.request = _prohibido
 
 import app as web                                                   # noqa: E402
+import crm_v2                                                       # noqa: E402
 
 FALLOS = []
 CATALOGO = []
@@ -39,7 +40,7 @@ def check(nombre, cond, detalle=""):
 
 
 # Palabras que NUNCA pueden llegar a la pantalla del vendedor.
-FUGAS = ["/paginas/", "Traceback", "ProxyError", "ConnectTimeout", "ReadTimeout", "HTTPSConnectionPool",
+FUGAS = ["/paginas/", "/api/v1/", "Traceback", "ProxyError", "ConnectTimeout", "ReadTimeout", "HTTPSConnectionPool",
          "8888", "railway.internal", "127.0.0.1", "0.0.0.0", "psycopg2", "sqlalchemy",
          "openai-service", "web-service", "Exception", "None", "object at 0x"]
 
@@ -65,13 +66,11 @@ class FakeResp:
 
 
 def base_ok(method, path, account_id=None, **kw):
-    if "server_time_ar" in path:
-        return FakeResp({"ymdhmAR": "2026-08-10 11:00"})
-    if "obtenercostotrafico" in path:
-        return FakeResp({"costoTrafico": 0.715})
-    if "enviar_trafico" in path:
-        return FakeResp({"success": True, "insertadas": 1, "messages": ["ok"],
-                         "warnings": [], "errors": []})
+    r = crm_v2.consulta(path, kw, costo=crm_v2.costo_fijo(0.715))
+    if r is not None:
+        return r
+    if crm_v2.es_envio(path):
+        return crm_v2.envio_ok()
     raise AssertionError(path)
 
 
@@ -136,7 +135,7 @@ print("\n== 1. El CRM no responde (proxy caído / sin red) ==")
 
 
 def sin_red(method, path, account_id=None, **kw):
-    if "enviar_trafico" in path:
+    if crm_v2.es_envio(path):
         raise _rq.exceptions.ProxyError(
             "HTTPSConnectionPool(host='crm.growiagency.com', port=443): "
             "Max retries exceeded (ProxyError('Cannot connect to proxy', "
@@ -153,7 +152,7 @@ print("\n== 2. Se cortó esperando la respuesta (pudo haber entrado) ==")
 
 
 def corta_leyendo(method, path, account_id=None, **kw):
-    if "enviar_trafico" in path:
+    if crm_v2.es_envio(path):
         raise _rq.exceptions.ReadTimeout("Read timed out. (read timeout=60)")
     return base_ok(method, path, account_id=account_id, **kw)
 
@@ -182,11 +181,10 @@ print("\n== 5. El CRM rechaza el login del vendedor ==")
 
 
 def login_rebota(method, path, account_id=None, **kw):
-    if "enviar_trafico" in path:
+    if crm_v2.es_envio(path):
         raise web.GrowiAuthError(
-            "El CRM rebotó al login en /paginas/enviar_trafico.php después de 4 "
-            "intentos. La sesión de Growi no se está abriendo: revisá las "
-            "credenciales del vendedor y el proxy.")
+            "El CRM rechazó el token 3 veces seguidas en /api/v1/trafico/enviar, "
+            "aunque el login funciona.")
     return base_ok(method, path, account_id=account_id, **kw)
 
 
@@ -197,9 +195,10 @@ print("\n== 6. El CRM contesta pero rechaza la orden ==")
 
 
 def rechaza(method, path, account_id=None, **kw):
-    if "enviar_trafico" in path:
-        return FakeResp({"success": False, "insertadas": 0, "messages": [],
-                         "warnings": [], "errors": ["Saldo insuficiente en la campaña"]})
+    if crm_v2.es_envio(path):
+        # La API nueva rechaza con un 422 y el motivo en `message`.
+        return crm_v2.Resp({"message": "Saldo insuficiente en la campaña",
+                            "errors": {"venta_id": ["Saldo insuficiente en la campaña"]}}, 422)
     return base_ok(method, path, account_id=account_id, **kw)
 
 
@@ -213,7 +212,7 @@ print("\n== 7. El CRM contesta cualquier cosa (HTML en vez de JSON) ==")
 
 
 def html(method, path, account_id=None, **kw):
-    if "enviar_trafico" in path:
+    if crm_v2.es_envio(path):
         return FakeResp(None, texto="<html><body>502 Bad Gateway</body></html>")
     return base_ok(method, path, account_id=account_id, **kw)
 

@@ -105,28 +105,29 @@ if filas:
 # 3) El request SÍ sale y falla: no se duplica la fila.
 def _falla_la_red():
     o1, o2 = web._cuenta_tiene_crm_propio, web.resolver_venta
-    o3, o4 = web._growi_request, web._corregir_costo
+    o3 = web._growi_request
     web._cuenta_tiene_crm_propio = lambda acc: True
     web.resolver_venta = lambda *a, **kw: {
         "idventa": "33113", "idvendedor": "77", "saldo": 26.4,
         "origen": "test", "detalle": "campaña de prueba"}
-    web._corregir_costo = lambda o, acc: None
 
     def revienta(method, path, *a, **kw):
-        # Simula _growi_request: traza SOLO el envío de órdenes (las consultas
-        # de apoyo, como la hora del server, no se trazan) y re-lanza.
+        # Las consultas de apoyo (catálogo, reloj, cotización) contestan; se
+        # cae el ENVÍO, ya afuera. Simula _growi_request: traza SOLO el envío
+        # de órdenes y re-lanza.
+        import crm_v2
         from common.growi_trace import trazar
-        error = _rq.exceptions.ConnectionError("proxy caído")
         if path.split("?")[0] != web._PATH_ENVIO_ORDENES:
-            raise error
-        with trazar("enviar_trafico", "POST", "http://crm/enviar_trafico.php"):
+            return crm_v2.consulta(path, kw)
+        error = _rq.exceptions.ConnectionError("proxy caído")
+        with trazar("enviar_trafico", "POST", "http://crm/api/v1/trafico/enviar"):
             raise error
 
     web._growi_request = revienta
 
     def deshacer():
         web._cuenta_tiene_crm_propio, web.resolver_venta = o1, o2
-        web._growi_request, web._corregir_costo = o3, o4
+        web._growi_request = o3
     return deshacer
 
 

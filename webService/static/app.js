@@ -4677,6 +4677,9 @@ async function _enviarTraficoAlCrm(ordenesNormales) {
     return {
       redsocial_id: o.redsocialId,
       redsocial:    o.redsocial,
+      // El CRM nuevo identifica el producto por id; el nombre queda de
+      // respaldo (y para el informe).
+      producto_id:  o.productoId,
       prod:         o.productoNombre,
       demora:       " - ",
       url:          o.link,

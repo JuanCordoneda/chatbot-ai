@@ -3,7 +3,7 @@ El corte por saldo: una campaña sin plata NO manda la orden.
 
 Lo que se afirma acá:
   - con saldo suficiente la orden sale (no rompimos el camino normal);
-  - con saldo insuficiente NO sale NADA al CRM (enviar_trafico.php ni se llama)
+  - con saldo insuficiente NO sale NADA al CRM (/trafico/enviar ni se llama)
     y el vendedor recibe motivo="sin_saldo" para poder elegir otra campaña;
   - una tanda de puros comentarios pasa aunque la campaña esté en cero: no
     consumen saldo;
@@ -28,6 +28,7 @@ _rq.Session.request = _prohibido
 _rq.request = _prohibido
 
 import app as web                                                   # noqa: E402
+import crm_v2                                                       # noqa: E402
 
 FALLOS = []
 
@@ -52,22 +53,19 @@ class FakeResp:
         pass
 
 
-# Qué le llegó al CRM: si el corte funciona, enviar_trafico.php queda vacío.
+# Qué le llegó al CRM: si el corte funciona, /trafico/enviar queda vacío.
 ENVIADO = []
 
 
 def base_ok(method, path, account_id=None, **kw):
-    if "server_time_ar" in path:
-        return FakeResp({"ymdhmAR": "2026-08-10 11:00"})
-    if "obtenercostotrafico" in path:
-        # El precio lo dice el CRM, no el navegador. El producto 94 son los
-        # comentarios: salen 0 y por eso no tocan el saldo de la campaña.
-        prod = str((kw.get("json") or {}).get("producto") or "")
-        return FakeResp({"costoTrafico": 0 if prod == "94" else 0.715})
-    if "enviar_trafico" in path:
+    # El precio lo dice el CRM (/trafico/cotizar), no el navegador. Los
+    # comentarios del equipo (94/95) salen 0 y por eso no tocan el saldo.
+    r = crm_v2.consulta(path, kw, costo=crm_v2.costo_fijo(0.715))
+    if r is not None:
+        return r
+    if crm_v2.es_envio(path):
         ENVIADO.append(kw.get("json"))
-        return FakeResp({"success": True, "insertadas": 1, "messages": ["ok"],
-                         "warnings": [], "errors": []})
+        return crm_v2.envio_ok()
     raise AssertionError(path)
 
 
@@ -94,7 +92,7 @@ with cli.session_transaction() as s:
     s["username"] = "tmignola"
     s["cred_key"] = web._guardar_credencial(7, "x")
 
-# El costo REAL lo pone el CRM (obtenercostotrafico): 0.715 por orden, sin
+# El costo REAL lo pone el CRM (/trafico/cotizar): 0.715 por orden, sin
 # importar lo que diga el navegador. Los umbrales de abajo son contra ESE número.
 ORDEN_T = {"redsocial_id": "1", "prod": "Followers", "url": "u", "costo": 0.715,
            "cant_inicial": "500", "cantidad": "500", "programado": 0,
@@ -159,6 +157,29 @@ con_saldo(None)
 r = mandar_trafico()
 check("responde 200", r.status_code == 200, f"status {r.status_code}")
 check("llegó al CRM", len(ENVIADO) == 1, f"{len(ENVIADO)} envíos")
+
+print("\n=== 6. El CRM pide confirmar porque quedaría En Espera: no se fuerza ===")
+ENVIADO.clear()
+con_saldo(None)
+
+
+def pide_confirmar(method, path, account_id=None, **kw):
+    if crm_v2.es_envio(path):
+        ENVIADO.append(kw.get("json"))
+        return crm_v2.Resp({"message": "El saldo no alcanza", "code":
+                            "requiere_confirmacion_en_espera",
+                            "detalle": {"ordenes_en_espera": 1, "faltante": 0.5}}, 409)
+    return base_ok(method, path, account_id, **kw)
+
+
+web._growi_request = pide_confirmar
+r = mandar_trafico()
+d = r.get_json() or {}
+check("no se mandó aceptar_en_espera", ENVIADO and not ENVIADO[0].get("aceptar_en_espera"),
+      ENVIADO)
+check("motivo sin_saldo", d.get("motivo") == "sin_saldo", d)
+check("NO se encoló", not d.get("encolada"), d)
+web._growi_request = base_ok
 
 print("\n" + ("=" * 60))
 if FALLOS:

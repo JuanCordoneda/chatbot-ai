@@ -478,6 +478,7 @@ async function enviarFollowers() {
     const ordenes = partes.map((parte, i) => ({
       redsocial_id: RS_ID,
       redsocial: RS_NOMBRE,
+      producto_id: prod.id,
       prod: prod.nombre,
       demora: " - ",
       url,

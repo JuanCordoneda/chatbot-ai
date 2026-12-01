@@ -1,14 +1,13 @@
 """
-Growi CRM client — envía las órdenes ya armadas por el frontend a enviar_trafico.php.
+Growi CRM client — envía las órdenes ya armadas por el frontend al CRM
+(POST /api/v1/trafico/enviar, API nueva desde el 01/12/26).
 """
 import os
 import json
-import re
 import threading
 import time
 import requests
 from dataclasses import dataclass, field
-from datetime import date
 
 CRM_URL    = os.environ.get("GROWI_CRM_URL", "https://crm.growiagency.com")
 EMAIL      = os.environ.get("GROWI_CRM_EMAIL", "")
@@ -34,7 +33,16 @@ from common.ordenes import (
     mezclar_comentarios as _mezclar_comentarios,
     normalizar_orden as _normalizar_orden,
     log_comentarios_debug as _log_comentarios_debug,
+    a_formato_api as _a_formato_api,
+    interpretar_envio as _interpretar_envio,
+    mensaje_error_api as _mensaje_error_api,
 )
+
+# CRM v2: API REST con login por JSON y token Bearer (vence a la hora). Ver el
+# bloque "CRM v2" de webService/app.py, que es el mismo cambio del lado web.
+_API = f"{CRM_URL}/api/v1"
+_HUELLA = "MacIntel|Chrome 149|es-AR"
+_MARGEN_TOKEN = 60
 
 _POOL = ProxyPool(os.environ.get("GROWI_HTTP_PROXY", ""))
 
@@ -113,38 +121,41 @@ def _sin_ruta(e: Exception | None = None) -> GrowiUnavailable:
 
 def _login_por(proxy: str | None) -> requests.Session:
     """
-    Inicia sesión contra el CRM saliendo por `proxy`. La sesión queda atada a la
-    IP/user-agent desde la que se loguea, por eso no sirve copiar cookies del
-    navegador ni reusar una sesión entre proxies distintos.
+    Inicia sesión contra el CRM saliendo por `proxy` (POST /auth/login) y deja
+    el Bearer puesto en la sesión, con su vencimiento en `growi_expira`.
 
     Deja subir el error de red tal cual: quien llama decide si prueba el
     siguiente proxy o se rinde.
     """
     session = requests.Session()
-    session.headers.update({"user-agent": _USER_AGENT})
+    session.headers.update({"user-agent": _USER_AGENT, "accept": "application/json",
+                            "x-growi-huella": _HUELLA})
     session.proxies.update(proxies_de(proxy))
 
-    session.post(
-        f"{CRM_URL}/cuenta/login.php",
-        data={"correo": EMAIL, "password": PASSWORD},
-        headers={
-            "content-type": "application/x-www-form-urlencoded",
-            "referer": f"{CRM_URL}/cuenta/login.php",
-            "origin": CRM_URL,
-        },
-        timeout=_TIMEOUT,
-    )
-    check = session.get(f"{CRM_URL}/paginas/trafico.php",
-                        allow_redirects=False, timeout=_TIMEOUT)
-
-    if check.status_code != 200:
-        # Credenciales mal: NO es culpa del proxy. Se propaga para que el
-        # failover no vaya a probar los otros con el mismo usuario y password
-        # equivocados, marcándolos muertos de paso.
+    r = session.post(f"{_API}/auth/login",
+                     json={"usuario": EMAIL, "password": PASSWORD},
+                     timeout=_TIMEOUT)
+    try:
+        datos = r.json() if r.status_code == 200 else {}
+    except ValueError:
+        datos = {}
+    token = datos.get("token") if isinstance(datos, dict) else None
+    if not token:
+        # Credenciales mal (o el CRM nos limita): NO es culpa del proxy. Se
+        # propaga para que el failover no vaya a probar los otros con el mismo
+        # usuario y password, marcándolos muertos de paso.
+        try:
+            motivo = _mensaje_error_api(r.json(), r.status_code)
+        except ValueError:
+            motivo = f"HTTP {r.status_code}"
         raise NotImplementedError(
-            "Login a Growi falló. Revisar GROWI_CRM_EMAIL / GROWI_CRM_PASSWORD."
+            f"Login a Growi falló ({motivo}). Revisar GROWI_CRM_EMAIL / GROWI_CRM_PASSWORD."
         )
-
+    session.headers["authorization"] = f"Bearer {token}"
+    try:
+        session.growi_expira = time.time() + float(datos.get("expira_en") or 3600)
+    except (TypeError, ValueError):
+        session.growi_expira = time.time() + 3600
     return session
 
 
@@ -179,6 +190,8 @@ def _login_con_failover() -> tuple[requests.Session, str | None]:
 def _get_session() -> requests.Session:
     global _session, _session_proxy
     with _session_lock:
+        if _session is not None and getattr(_session, "growi_expira", 0) - time.time() < _MARGEN_TOKEN:
+            _session = None       # token por vencer: login fresco antes de usarlo
         if _session is None:
             if not EMAIL or not PASSWORD:
                 raise NotImplementedError(
@@ -186,32 +199,6 @@ def _get_session() -> requests.Session:
                 )
             _session, _session_proxy = _login_con_failover()
         return _session
-
-
-# El CRM valida un token por sesión que viaja en x-growi-token y sale del
-# <meta name="growi-token"> del HTML del gestor. Se cachea COMO ATRIBUTO de la
-# Session, no en un dict por id(): los ids de objetos liberados se reusan, y una
-# sesión nueva podría quedarse con el token de la vieja (ya inválido).
-_TOKEN_RE = re.compile(r"""<meta\s+name=["']growi-token["']\s+content=["']([^"']+)["']""", re.I)
-
-
-def _growi_token(session: requests.Session) -> str | None:
-    """Token de esta sesión, o None si no se pudo leer (se manda sin él)."""
-    cacheado = getattr(session, "_growi_token", None)
-    if cacheado:
-        return cacheado
-    try:
-        resp = session.get(f"{CRM_URL}/paginas/trafico.php", timeout=_TIMEOUT)
-        m = _TOKEN_RE.search(resp.text or "")
-        if not m:
-            print("[growi] no encontré el growi-token en trafico.php; mando sin él",
-                  flush=True)
-            return None
-        session._growi_token = m.group(1)
-        return m.group(1)
-    except Exception as e:
-        print(f"[growi] no pude leer el growi-token: {e!r}", flush=True)
-        return None
 
 
 def _descartar_sesion(por_proxy_caido: bool = False) -> None:
@@ -253,7 +240,7 @@ def verificar_disponible() -> None:
     """
     global _preflight_cache
 
-    if not EMAIL or not PASSWORD or not IDVENDEDOR:
+    if not EMAIL or not PASSWORD or not IDVENTA:
         return  # sin configurar: no hay nada que chequear todavía
 
     ahora = time.monotonic()
@@ -271,7 +258,7 @@ def verificar_disponible() -> None:
     ultimo_error = None
     for proxy in _POOL.candidatos():
         try:
-            requests.get(f"{CRM_URL}/cuenta/login.php", proxies=proxies_de(proxy),
+            requests.get(f"{CRM_URL}/login", proxies=proxies_de(proxy),
                          headers={"user-agent": _USER_AGENT},
                          allow_redirects=False, timeout=_TIMEOUT)
         except Exception as e:
@@ -308,20 +295,46 @@ def ejecutar_campana(post_url: str, comentarios: list[str],
     cuando la orden se rebota antes de salir (sin idvendedor, proxies agotados).
     Ver `rechazo_local`."""
     with rechazo_local("enviar_trafico",
-                       f"{CRM_URL}/paginas/enviar_trafico.php",
+                       f"{_API}/trafico/enviar",
                        post_url=post_url, idvendedor=IDVENDEDOR, idventa=IDVENTA):
         return _ejecutar_campana(post_url, comentarios, ordenes, disponible)
+
+
+def _get_json(session: requests.Session, ruta: str, **kw):
+    r = session.get(f"{_API}{ruta}", timeout=_TIMEOUT, **kw)
+    r.raise_for_status()
+    return (r.json() or {}).get("data")
+
+
+def _reloj(session: requests.Session):
+    """(ahora, min_programada) del CRM en hora AR naive, o (None, None)."""
+    from datetime import datetime, timezone, timedelta
+
+    def _dt(t):
+        try:
+            d = datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        return d.astimezone(timezone(timedelta(hours=-3))).replace(tzinfo=None) if d.tzinfo else d
+
+    try:
+        d = _get_json(session, "/trafico/reloj") or {}
+        return _dt(d.get("ahora")), _dt(d.get("min_programada"))
+    except Exception as e:
+        print(f"[growi] no pude leer el reloj del CRM: {e!r}", flush=True)
+        return None, None
 
 
 def _ejecutar_campana(post_url: str, comentarios: list[str],
                       ordenes: list[dict], disponible: float) -> GrowiResult:
     """
     Envía las órdenes al CRM. post_url y comentarios se usan solo para el
-    informe; las ordenes se normalizan a la forma que espera enviar_trafico.php.
+    informe; las órdenes se normalizan (forma vieja, common/ordenes.py) y se
+    traducen a la forma de la API nueva con el catálogo del CRM.
     """
-    if not IDVENDEDOR:
+    if not IDVENTA:
         raise NotImplementedError(
-            "Growi no configurado. Agregar GROWI_IDVENDEDOR al .env"
+            "Growi no configurado. Agregar GROWI_IDVENTA al .env"
         )
 
     session = _get_session()
@@ -330,79 +343,44 @@ def _ejecutar_campana(post_url: str, comentarios: list[str],
     # género) dentro de _normalizar_orden, usando su propia lista o la global.
     ordenes = [_normalizar_orden(o, disponible, comentarios) for o in ordenes]
 
-    # producto_id es un campo NUESTRO (sirve para consultarle el precio real al
-    # CRM, ver webService); a enviar_trafico.php no le va, que identifica el
-    # producto por nombre. Se saca acá igual que del lado del webService.
-    for o in ordenes:
-        o.pop("producto_id", None)
-        o.pop("productoId", None)
-
     # --- DEBUG: cómo quedó la lista de cada orden de comentarios ---
     for o in ordenes:
         if o.get("comentarios"):
             _log_comentarios_debug(o.get("prod") or o.get("productoNombre") or "comentarios", o["comentarios"])
     # --- fin DEBUG ---
 
-    costo_total = sum(float(o.get("costo", 0)) for o in ordenes)
+    ahora, minimo = _reloj(session)
+    catalogos, api_ordenes = {}, []
+    for o in ordenes:
+        try:
+            rrss = int(o.get("redsocial_id") or o.get("redsocialId") or 1)
+        except (TypeError, ValueError):
+            rrss = 1
+        if rrss not in catalogos:
+            catalogos[rrss] = _get_json(session, "/trafico/lookups/productos",
+                                        params={"rrss_id": rrss}) or []
+        api_ordenes.extend(_a_formato_api(o, catalogos[rrss], ahora=ahora,
+                                          min_programada=minimo))
+    if not api_ordenes:
+        raise ValueError("No quedó ninguna orden para mandar: las listas de comentarios vinieron vacías.")
 
-    print(f"[growi] enviando {len(ordenes)} ordenes: {json.dumps(ordenes, ensure_ascii=False)}", flush=True)
+    costo_total = sum(float(o.get("costo", 0) or 0) for o in ordenes)
+    payload = {"venta_id": int(IDVENTA), "ordenes": api_ordenes, "origen": "panel"}
+    print(f"[growi] enviando {len(api_ordenes)} ordenes: {json.dumps(payload, ensure_ascii=False)}", flush=True)
 
-    payload = {
-        "idvendedor":   IDVENDEDOR,
-        "idventa":      IDVENTA,
-        "fecha":        date.today().isoformat(),
-        "vendedor":     " ",
-        "cant_enviada": 0,
-        "aprobada":     "Aprobado",
-        "ordenes":      ordenes,
-        "creador":      IDVENDEDOR,
-        "disponible":   disponible,
-        "resto":        round(disponible - costo_total, 6),
-        "costo_orden":  round(costo_total, 6),
-    }
-
-    request_headers = {
-        "referer":          f"{CRM_URL}/paginas/trafico.php",
-        "content-type":     "application/json; charset=UTF-8",
-        "x-requested-with": "XMLHttpRequest",
-    }
-    # Token anti-anomalía por sesión (ver _growi_token). Sin él el CRM contesta
-    # 200 con insertadas:0 y sin errores, o sea que el envío falla en silencio.
-    _tok = _growi_token(session)
-    if _tok:
-        request_headers["x-growi-token"] = _tok
-
-    # El CRM ata la sesión a la IP que se loguea y Railway rota la IP de salida
-    # entre requests, asi que un 401 puede ser solo mala suerte de que el login
-    # y el POST salieron por IPs distintas. Reintentamos con login fresco unas
-    # cuantas veces para aumentar la chance de que coincidan.
-    #
-    # Sin proxy configurado ese sorteo es el ÚNICO mecanismo que tenemos, así
-    # que se reintenta bastante más: cada vuelta son dos requests baratos contra
-    # la alternativa de perder una campaña entera con los comentarios generados.
-    # (Verificado que el CRM NO tiene whitelist de IPs: acepta el login desde
-    # cualquier lado. El proxy sirve para tener IP ESTABLE, no para ser
-    # autorizado, así que correr sin él es un modo degradado válido.)
-    max_intentos = int(os.environ.get(
-        "GROWI_MAX_REINTENTOS_401", "12" if not _POOL.configurado else "4"))
-    # Una sola fila de auditoría por envío, con los reintentos contados adentro:
-    # lo que importa reconstruir después es "qué orden se mandó y qué contestó
-    # el CRM", no cada round-trip fallido por una sesión vencida.
-    with trazar("enviar_trafico", "POST", f"{CRM_URL}/paginas/enviar_trafico.php",
+    # Un 401 lo corta el middleware de auth ANTES de procesar nada, así que
+    # reintentarlo con login fresco es seguro. Lo que NO se reintenta es un
+    # corte esperando la respuesta (ver _falló_al_conectar).
+    max_intentos = int(os.environ.get("GROWI_MAX_REINTENTOS_401", "3"))
+    url_envio = f"{_API}/trafico/enviar"
+    # Una sola fila de auditoría por envío, con los reintentos contados adentro.
+    with trazar("enviar_trafico", "POST", url_envio,
                 payload=payload, post_url=post_url, idventa=IDVENTA,
                 idvendedor=IDVENDEDOR, costo=round(costo_total, 6)) as tr:
-        # Los headers de la ida se dejan anotados ANTES de salir: si la request
-        # nunca llega a irse (proxy caído), no hay resp.request de dónde sacarlos
-        # y la traza quedaría sin la mitad del request.
-        tr.headers(request_headers)
+        tr.headers({"content-type": "application/json"})
         for intento in range(1, max_intentos + 1):
             try:
-                resp = session.post(
-                    f"{CRM_URL}/paginas/enviar_trafico.php",
-                    json=payload,
-                    headers=request_headers,
-                    timeout=_TIMEOUT,
-                )
+                resp = session.post(url_envio, json=payload, timeout=_TIMEOUT)
             except Exception as e:
                 if not _es_error_de_red(e):
                     raise
@@ -417,33 +395,32 @@ def _ejecutar_campana(post_url: str, comentarios: list[str],
                         "Revisá en Growi si la orden entró antes de volver a mandarla.",
                         reintentable=False,
                     ) from e
-                # El proxy se murió con la campaña ya en curso. Antes esto era el
-                # final del camino; ahora lo marcamos y reintentamos por otro. Es el
-                # caso más caro de perder, porque los comentarios ya están generados.
+                # El proxy se murió con la campaña ya en curso: lo marcamos y
+                # reintentamos por otro.
                 print(f"[growi] se cayó el proxy durante el envío, reintento por otro "
                       f"({e.__class__.__name__})", flush=True)
                 _descartar_sesion(por_proxy_caido=True)
                 if intento == max_intentos:
                     raise _sin_ruta(e) from e
-                try:
-                    session = _get_session()
-                except GrowiUnavailable:
-                    raise           # se agotaron todos los proxies, ya viene con su mensaje
+                session = _get_session()
                 continue
             if resp.status_code != 401:
                 break
             print(f"[growi] 401 en intento {intento}/{max_intentos}, reintentando con login fresco", flush=True)
-            # 401 = la sesión no vale, pero el proxy anda: NO lo marcamos muerto.
+            # 401 = el token no vale, pero el proxy anda: NO lo marcamos muerto.
             _descartar_sesion()
             if intento < max_intentos:
                 session = _get_session()
         tr.intento(intento)
         tr.via(_session_proxy)
         tr.respuesta(resp)
-        resp.raise_for_status()
-        data = resp.json()
+        try:
+            data = _interpretar_envio(resp.status_code, resp.json())
+        except ValueError as e:
+            raise RuntimeError(str(e) if resp.headers.get("content-type", "").startswith(
+                "application/json") else f"El CRM respondió algo que no es JSON (HTTP {resp.status_code})")
 
-        print(f"[growi] respuesta CRM: {json.dumps(data, ensure_ascii=False)}", flush=True)
+        print(f"[growi] respuesta CRM: {resp.text[:2000]}", flush=True)
 
     return GrowiResult(
         success=data.get("success", False),
@@ -451,5 +428,5 @@ def _ejecutar_campana(post_url: str, comentarios: list[str],
         messages=data.get("messages", []),
         warnings=data.get("warnings", []),
         errors=data.get("errors", []),
-        raw=data,
+        raw=data.get("raw") or {},
     )

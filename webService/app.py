@@ -471,74 +471,53 @@ def _account_crm_cfg(account_id):
 
 
 class GrowiAuthError(RuntimeError):
-    """El CRM no nos dejó entrar. Existe para que el front muestre el motivo:
-    antes un login rechazado se veía como un `401 Unauthorized` pelado sobre
-    enviar_trafico.php, que no dice nada de lo que realmente pasó.
+    """El CRM no nos dejó entrar. Existe para que el front muestre el motivo en
+    vez de un `401 Unauthorized` pelado.
 
     `pre_envio` dice si esto pasó ANTES de mandar la orden. Importa mucho: si el
-    login falló, a enviar_trafico.php no llegó nada y la orden se puede guardar
-    para reintentarla sin riesgo. Si en cambio la sesión se cayó DESPUÉS de que
-    el POST saliera, no sabemos si el CRM lo procesó, y ahí reintentar puede
+    login falló, al envío no llegó nada y la orden se puede guardar para
+    reintentarla sin riesgo. Si en cambio la sesión se cayó DESPUÉS de que el
+    POST saliera, no sabemos si el CRM lo procesó, y ahí reintentar puede
     cobrarle dos veces al cliente. Por defecto False: el que sabe que es seguro
-    tiene que decirlo explícitamente."""
+    tiene que decirlo explícitamente.
+
+    `rechazo` distingue "el CRM dijo que esas credenciales no" (401/403/422) de
+    "el CRM no pudo contestar" (429, 5xx): lo primero es la contraseña, lo
+    segundo no es culpa del vendedor."""
 
     pre_envio = False
+    rechazo = False
 
 
-def _verificar_sesion(s, url):
-    """Comprueba si la sesión quedó autenticada, devolviendo TAMBIÉN el porqué.
+class GrowiApiError(RuntimeError):
+    """El CRM contestó, pero con un error (4xx/5xx). El texto es el `message`
+    que manda la API, que ya viene escrito en castellano para el usuario."""
 
-    Devuelve {"ok": True|False|None, "status": int|None, "location": str|None}.
-    ok=None significa "no se pudo comprobar" (timeout, red): un problema de red
-    no es un login rechazado.
-
-    El status y el Location son lo que faltaba para diagnosticar: sin ellos,
-    cualquier respuesta que no fuera 200 se reportaba como "usuario o contraseña
-    incorrectos", que es una conclusión que este chequeo NO puede sacar.
-    """
-    try:
-        r = s.get(f"{url}/paginas/trafico.php", allow_redirects=False, timeout=15)
-        return {"ok": r.status_code == 200, "status": r.status_code,
-                "location": r.headers.get("location")}
-    except Exception as e:
-        print(f"[growi-web] no pude verificar la sesión ({e!r})", flush=True)
-        return {"ok": None, "status": None, "location": None}
+    def __init__(self, status, mensaje, cuerpo=None):
+        super().__init__(mensaje)
+        self.status = status
+        self.cuerpo = cuerpo
 
 
-def _destino_del_login(resp):
-    """A dónde mandó el CRM después del POST a login.php, o None si no redirigió.
-
-    El POST se sigue mandando con redirects habilitados (no cambiamos cómo se
-    abre la sesión), así que el 302 original está en resp.history y no en resp.
-    """
-    if resp is None:
-        return None
-    if resp.history:
-        return resp.history[0].headers.get("location") or resp.url
-    return None
-
-
-def _login_parece_aceptado(resp):
-    """True si el POST a login.php parece un login ACEPTADO, None si no hay señal.
-
-    El CRM contesta con un redirect: a una página interna si entró, y de vuelta a
-    login.php si rebotó. No es una certeza, y por eso solo se usa para redactar el
-    error: si el login fue aceptado y aun así trafico.php nos manda al login, el
-    problema no es la contraseña. Sin redirect no hay señal confiable (un 200
-    puede ser el formulario de vuelta), y entonces no afirmamos nada.
-    """
-    destino = _destino_del_login(resp)
-    if not destino:
-        return None
-    return "login.php" not in destino.lower()
+# ── CRM v2 ─────────────────────────────────────────────────────────────────────
+# El 01/12/26 Growi reemplazó el CRM entero: las páginas PHP con cookie de sesión
+# (login.php, trafico.php, traer_campanas.php, enviar_trafico.php…) ya no
+# existen y todas las rutas devuelven la SPA nueva. Ahora hay una API REST en
+# /api/v1 con login por JSON y token Bearer (vence a la hora; el CRM manda
+# `expira_en`). Ya no hay x-growi-token ni sesión atada a la IP: el 401 es la
+# única señal de sesión caída y significa que el request NO se procesó.
+_API = "/api/v1"
+# El panel de Growi manda una "huella" del navegador en cada request
+# (plataforma|navegador|idioma). La mandamos igual que un Chrome de escritorio.
+_GROWI_HUELLA = "MacIntel|Chrome 149|es-AR"
+# Margen para renovar el token antes de que venza, en vez de comerse el 401.
+_MARGEN_TOKEN = 60
 
 
 # Cuántos logins contra el CRM llevamos por credencial, con su hora. Sirve para
 # una sola cosa, pero importante: saber si cuando el CRM nos rebota veníamos de
-# hacerle muchos logins seguidos. Growi no documenta si tiene protección contra
-# fuerza bruta; si la tiene, el síntoma sería exactamente el que vemos (rechaza
-# un login con credenciales buenas, y se arregla solo al rato). Sin este contador
-# no hay forma de distinguir eso de una contraseña mal cargada.
+# hacerle muchos logins seguidos (un throttle se ve igual que una contraseña
+# mala). Sin este contador no hay forma de distinguir una cosa de la otra.
 _LOGINS_RECIENTES = {}
 _logins_lock = threading.Lock()
 VENTANA_LOGINS = 600.0     # 10 minutos
@@ -554,90 +533,22 @@ def _anotar_login(clave):
         return len(hist)
 
 
-def _huella_respuesta(resp):
-    """Qué contestó el CRM al POST del login, en una línea y sin secretos.
-
-    El status y el redirect no alcanzaron para diagnosticar: cuando el CRM
-    contesta 200 sin redirect, la diferencia entre "te rechacé la contraseña",
-    "te estoy limitando" y "cambié el formulario" está en el CUERPO, y era lo
-    único que no mirábamos. No se guarda el HTML entero: solo su tamaño, el tipo
-    y el texto visible recortado, que es donde Growi pone el mensaje de error.
-    """
-    if resp is None:
-        return "sin respuesta"
-    tipo = (resp.headers.get("content-type") or "?").split(";")[0]
-    cuerpo = resp.text or ""
-    # El texto visible: sin tags ni scripts, colapsado. Un form de login son
-    # ~40 caracteres útiles, y ahí está el "usuario o contraseña incorrectos" o
-    # el "demasiados intentos" que necesitamos leer.
-    visible = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", cuerpo,
-                     flags=re.S | re.I)
-    visible = re.sub(r"<[^>]+>", " ", visible)
-    visible = re.sub(r"\s+", " ", visible).strip()[:300]
-    cookies = ",".join(sorted(resp.cookies.keys())) or "ninguna"
-    return f"{tipo} {len(cuerpo)}b; cookies={cookies}; texto=\"{visible}\""
+def _mensaje_api(resp):
+    """El motivo que da la API en un error (ver common/ordenes.py)."""
+    try:
+        d = resp.json()
+    except Exception:
+        d = None
+    return _ordenes.mensaje_error_api(d, resp.status_code)
 
 
-def _detalle_login(cfg, login_resp, check, logins_recientes=None):
-    """Arma la explicación del rechazo con los datos crudos, sin inventar causa."""
-    email = cfg.get("crm_email") or "(sin email)"
-    dest = _destino_del_login(login_resp)
-    # El POST sigue redirects, así que login_resp.status_code es el de la página
-    # FINAL. Para el log sirve el del redirect original (el 302), que es el que
-    # se corresponde con el destino que mostramos al lado.
-    if login_resp is None:
-        status_login = "—"
-    elif login_resp.history:
-        status_login = login_resp.history[0].status_code
-    else:
-        status_login = login_resp.status_code
-    crudo = (f"login.php → {status_login}"
-             f"{' → ' + dest if dest else ''}; "
-             f"trafico.php → {check.get('status')}"
-             f"{' → ' + check['location'] if check.get('location') else ''}")
-    # Los logins recientes van SIEMPRE en el detalle: si el CRM nos rechaza el
-    # login número 15 en diez minutos, esa es la pista, y no aparecía por ningún
-    # lado. Con 1 o 2 se lee igual y descarta la hipótesis.
-    if logins_recientes:
-        crudo += f"; {logins_recientes} login/s en los últimos 10 min"
-    # Tres casos, no dos. Antes el "no hay señal" caía en el mismo texto que el
-    # rebote confirmado y mandaba a revisar una contraseña sin tener con qué
-    # afirmar que el problema fuera esa: _login_parece_aceptado devuelve None
-    # justamente para no afirmar nada, y tratar ese None como False lo tiraba.
-    aceptado = _login_parece_aceptado(login_resp)
-
-    if aceptado is True:
-        # El CRM aceptó las credenciales y ACÁ ABAJO igual no hay sesión: es la
-        # sesión, no la contraseña. Pasa cuando el CRM ata la sesión a la IP de
-        # salida (y la IP rota) o cuando dos sesiones del MISMO usuario de Growi
-        # se pisan entre sí.
-        return (f"El CRM aceptó el login de {email} pero la sesión no quedó abierta "
-                f"({crudo}). No es la contraseña: suele ser la IP de salida o dos "
-                f"sesiones del mismo usuario de Growi pisándose.")
-
-    if aceptado is False:
-        # Redirect de vuelta a login.php: el CRM rechazó explícitamente.
-        return (f"El CRM no dejó entrar a {email} y rebotó al login ({crudo}). "
-                "Casi seguro la contraseña de Growi está mal o cambió: probá "
-                "entrar al CRM a mano con esas credenciales.")
-
-    # Sin redirect no sabemos si rechazó o si ni siquiera procesó el formulario
-    # (un 200 puede ser el form de vuelta con el error, pero también un cambio
-    # en el login del CRM que hace que el POST no llegue a nada). Se describe lo
-    # que pasó y se dan las dos posibilidades, sin elegir una. Va la huella de la
-    # respuesta: es lo único que puede desempatar, y se lee de la pantalla sin
-    # tener que entrar a los logs del servidor.
-    return (f"El CRM no abrió la sesión de {email} y no redirigió a ningún lado "
-            f"({crudo}). Respuesta del CRM: {_huella_respuesta(login_resp)}. "
-            "Puede ser la contraseña, o que el CRM nos esté limitando o haya "
-            "cambiado su formulario de login. Probá entrar a mano: si entrás vos "
-            "y el sistema no, no es la contraseña.")
-
-
-def _growi_login_with(cfg, verify=True, account_id=None):
+def _growi_login_with(cfg, account_id=None):
     """Abre una sesión autenticada contra el CRM con las credenciales dadas.
-    Con verify, comprueba que el login haya funcionado de verdad (mismo patrón
-    que openAIService/growi_client) y falla fuerte si no."""
+
+    Devuelve un requests.Session que ya lleva el Bearer en los headers, con
+    `growi_expira` (epoch) y `growi_user` (el usuario que devolvió el login).
+    Lanza GrowiAuthError si el CRM rechaza, CredencialAusente si no tenemos la
+    contraseña y ConnectionError si no hay ruta por ningún proxy."""
     url = cfg.get("crm_url") or GROWI_CRM_URL
     # Sin contraseña no se intenta el login: el CRM contestaría "credenciales
     # inválidas" y el vendedor leería "revisá tu usuario y contraseña", que es
@@ -647,61 +558,59 @@ def _growi_login_with(cfg, verify=True, account_id=None):
         raise CredencialAusente(
             "Tu sesión ya no tiene la contraseña de Growi. Volvé a iniciar "
             "sesión para poder cargar órdenes.")
-    # crm_proxy puede traer VARIOS proxies separados por coma: se prueban en
-    # orden y gana el primero que responda. Con uno solo se comporta igual que
-    # antes. Ojo: sin este parseo, una lista se pasaría entera como si fuera una
-    # única URL de proxy y no conectaría con ninguno.
+    # El CRM nuevo no ata la sesión a la IP, pero el proxy sigue siendo la
+    # salida conocida del sistema; se respeta igual, con failover.
     pool = ProxyPool(cfg.get("crm_proxy") or "")
     ultimo_error = None
-
-    # El contador va por credencial (a qué CRM y con qué usuario), que es como el
-    # CRM nos ve: si nos está limitando, nos limita al usuario, no al proceso.
+    email = cfg.get("crm_email") or "(sin email)"
     logins = _anotar_login(_clave_sesion(cfg))
 
     for proxy in pool.candidatos():
         s = requests.Session()
-        s.headers.update({"user-agent": _GROWI_USER_AGENT})
+        s.headers.update({"user-agent": _GROWI_USER_AGENT,
+                          "accept": "application/json",
+                          "x-growi-huella": _GROWI_HUELLA})
         s.proxies.update(proxies_de(proxy))
         try:
-            login_resp = s.post(
-                f"{url}/cuenta/login.php",
-                data={"correo": cfg.get("crm_email", ""), "password": cfg.get("crm_password", "")},
-                headers={
-                    "content-type": "application/x-www-form-urlencoded",
-                    "referer": f"{url}/cuenta/login.php",
-                    "origin": url,
-                },
-                timeout=(5, 15),
-            )
+            r = s.post(f"{url}{_API}/auth/login",
+                       json={"usuario": cfg.get("crm_email", ""),
+                             "password": cfg.get("crm_password", "")},
+                       timeout=(5, 15))
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
             ultimo_error = e
             pool.marcar_muerto(proxy)
             print(f"[growi-web] proxy caído, pruebo el siguiente ({e.__class__.__name__})",
                   flush=True)
             continue
-
-        check = _verificar_sesion(s, url)
-        if check["ok"] is None:
-            # No se pudo comprobar por un problema de red: puede ser este proxy.
-            ultimo_error = ultimo_error or RuntimeError("sesión no verificable")
-            pool.marcar_muerto(proxy)
-            continue
-        if check["ok"] is False:
-            detalle = _detalle_login(cfg, login_resp, check, logins_recientes=logins)
-            print(f"[growi-web] sesión no autenticada tras el login: {detalle}", flush=True)
-            # La huella completa va al log SIEMPRE (aunque verify=False, que es el
-            # camino del login del vendedor): es el rastro que permite reconstruir
-            # qué contestó el CRM cuando esto pasa en producción y nadie mira.
-            print(f"[growi-web] respuesta cruda del login: {_huella_respuesta(login_resp)}",
-                  flush=True)
-            if verify:
-                # Falla en el login: a enviar_trafico.php no salió nada todavía,
-                # así que la orden es segura de guardar y reintentar.
-                err = GrowiAuthError(detalle)
-                err.pre_envio = True
-                raise err
         pool.marcar_vivo(proxy)
-        return s
+
+        datos = {}
+        if r.status_code == 200:
+            try:
+                datos = r.json() or {}
+            except ValueError:
+                datos = {}
+        token = datos.get("token") if isinstance(datos, dict) else None
+        if token:
+            s.headers["authorization"] = f"Bearer {token}"
+            try:
+                vida = float(datos.get("expira_en") or 3600)
+            except (TypeError, ValueError):
+                vida = 3600.0
+            s.growi_expira = time.time() + vida
+            s.growi_user = datos.get("user") or {}
+            return s
+
+        detalle = (f"El CRM no dejó entrar a {email} "
+                   f"(login → {r.status_code}: {_mensaje_api(r)}; "
+                   f"{logins} login/s en los últimos 10 min).")
+        print(f"[growi-web] {detalle}", flush=True)
+        # Falla en el login: al envío no salió nada todavía, así que la orden
+        # es segura de guardar y reintentar.
+        err = GrowiAuthError(detalle)
+        err.pre_envio = True
+        err.rechazo = r.status_code in (401, 403, 422)
+        raise err
 
     raise requests.exceptions.ConnectionError(
         f"No hay ruta hasta el CRM por ninguno de los proxies configurados "
@@ -710,46 +619,13 @@ def _growi_login_with(cfg, verify=True, account_id=None):
 
 
 def _idvendedor_del_crm(account_id):
-    """El ID de vendedor que el CRM le reconoce a esta cuenta.
-
-    Sale del listado de campañas: cada campaña viene con `data-idvendedor`, y ese
-    listado está acotado al vendedor logueado (verificado contra el CRM real: una
-    cuenta no ve las campañas de otra). O sea que el id de sus campañas ES el
-    suyo. Se toma el más frecuente por si alguna fila viniera incompleta.
-
-    Es un solo POST a propósito: `_traer_ventas` además resuelve el perfil de IG
-    de cada campaña, que son ~120 pedidos, y esto corre en el login.
-
-    Devuelve "" si no se pudo averiguar; nunca lanza.
-    """
-    from collections import Counter
-
-    def _pedir(antiguas):
-        resp = _growi_request(
-            "POST", "/paginas/traer_campanas.php", account_id=account_id, timeout=30,
-            data={"antiguas": antiguas},
-            headers={"referer": f"{_crm_base(account_id)}/paginas/trafico.php",
-                     "x-requested-with": "XMLHttpRequest"},
-        )
-        resp.raise_for_status()
-        return [v["idvendedor"] for v in _parse_ventas(resp.text) if v.get("idvendedor")]
-
+    """El ID de vendedor que el CRM le reconoce a esta cuenta: el id del usuario
+    logueado (GET /auth/me). Devuelve "" si no se pudo averiguar; nunca lanza."""
     try:
-        # Primero las activas, que es el pedido barato y el caso normal. Si la
-        # cuenta no tiene ninguna abierta (recién dada de alta, o todo cerrado),
-        # se buscan también las viejas: el idvendedor es el mismo y sirve igual
-        # para saber a nombre de quién carga esta cuenta.
-        ids = _pedir("0")
-        if not ids:
-            ids = _pedir("1")
-            if ids:
-                print(f"[cuenta {account_id}] sin campañas activas; el idvendedor "
-                      f"salió de las viejas", flush=True)
-        if not ids:
-            print(f"[cuenta {account_id}] el CRM no devolvió ningún idvendedor "
-                  f"(no tiene campañas)", flush=True)
-            return ""
-        return Counter(ids).most_common(1)[0][0]
+        me = (_api("GET", "/auth/me", account_id=account_id) or {}).get("data") or {}
+        return str(me.get("id") or "")
+    except CredencialAusente:
+        return ""
     except Exception as e:
         print(f"[cuenta {account_id}] no pude averiguar el idvendedor: {e!r}", flush=True)
         return ""
@@ -773,44 +649,36 @@ def _growi_validate_credentials(cfg):
 
       "ok"          → el login en Growi es posible (adentro);
       "invalid"     → el CRM nos rebotó: usuario o contraseña incorrectos;
-      "unreachable" → no pudimos hablar con el CRM (caído, proxy, timeout). NO es
-                      culpa del usuario, así que no lo tratamos como pass errónea.
-
-    Se comprueba pidiendo una página que exige sesión (trafico.php): 200 = adentro;
-    un redirect al login = credenciales inválidas. Mismo patrón que
-    openAIService/growi_client."""
-    url = cfg.get("crm_url") or GROWI_CRM_URL
+      "unreachable" → no pudimos hablar con el CRM (caído, proxy, timeout,
+                      throttle). NO es culpa del usuario, así que no lo tratamos
+                      como pass errónea.
+    """
     try:
-        # verify=False: acá el chequeo lo hacemos nosotros y queremos un resultado,
-        # no una excepción (esto valida credenciales que el usuario está cargando).
-        s = _growi_login_with(cfg, verify=False)
-        check = _verificar_sesion(s, url)
-        if check["ok"] is None:
-            return "unreachable"
-        if check["ok"]:
-            return "ok"
-        print(f"[auth] credenciales rechazadas para {cfg.get('crm_email')}: "
-              f"trafico.php → {check['status']}"
-              f"{' → ' + check['location'] if check['location'] else ''}", flush=True)
+        _growi_login_with(cfg)
+        return "ok"
+    except GrowiAuthError as e:
+        if e.rechazo:
+            print(f"[auth] credenciales rechazadas para {cfg.get('crm_email')}: {e}", flush=True)
+            return "invalid"
+        print(f"[auth] el CRM no pudo validar a {cfg.get('crm_email')}: {e}", flush=True)
+        return "unreachable"
+    except CredencialAusente:
         return "invalid"
     except Exception as e:
         print(f"[auth] no pude hablar con el CRM al validar credenciales ({e!r})", flush=True)
         return "unreachable"
 
 
-# Un lock por cuenta para abrir sesión. Sin esto, dos vendedores de la misma
-# cuenta mandando a la vez disparan dos logins simultáneos contra el CRM y cada
-# uno pisa la sesión del otro (el CRM ata la sesión a la IP del login, así que
-# el segundo login puede invalidar el primero justo cuando el otro está por
-# postear su orden). Con el lock, el segundo espera y reusa la sesión abierta.
+# Un lock por credencial para abrir sesión. Sin esto, dos requests a la vez de
+# la misma cuenta disparan dos logins simultáneos contra el CRM; con el lock, el
+# segundo espera y reusa la sesión abierta.
 _growi_sessions_lock = threading.Lock()
 _growi_login_locks = {}
 
 
 def _clave_sesion(cfg):
     """Identidad de una sesión del CRM: a qué CRM y con qué usuario. Dos cuentas
-    con el mismo usuario de Growi comparten sesión, que es justo lo que evita que
-    se pisen entre sí."""
+    con el mismo usuario de Growi comparten sesión."""
     return ((cfg.get("crm_url") or GROWI_CRM_URL).rstrip("/").lower(),
             (cfg.get("crm_email") or "").strip().lower())
 
@@ -824,86 +692,14 @@ def _lock_de_sesion(clave):
 
 
 def _abrir_sesion(cfg, account_id=None):
-    """Loguea y guarda la sesión bajo su credencial. Devuelve la entrada.
-
-    `token` arranca vacío a propósito: es el x-growi-token de ESTA sesión y se
-    pide recién cuando hace falta (ver _growi_token). Al reloguear se arma una
-    entrada nueva, así que el token viejo se descarta solo.
-    """
-    entry = {"session": _growi_login_with(cfg, account_id=account_id),
-             "cfg": cfg, "token": None}
+    """Loguea y guarda la sesión bajo su credencial. Devuelve la entrada."""
+    entry = {"session": _growi_login_with(cfg, account_id=account_id), "cfg": cfg}
     _growi_sessions[_clave_sesion(cfg)] = entry
     return entry
 
 
-# El CRM incorporó un token anti-anomalía por sesión: viaja en el header
-# x-growi-token y sale de <meta name="growi-token"> del HTML. Sin él,
-# enviar_trafico.php NO inserta y —lo peor— contesta 200 con
-# {"success":false,"insertadas":0,"errors":[]}, sin decir que falta el token.
-# Eso es exactamente lo que dejó a los vendedores sin poder publicar: para
-# nosotros era un fallo mudo. El navegador lo manda solo (guard-api.js); acá hay
-# que ir a buscarlo.
-_TOKEN_RE = re.compile(r"""<meta\s+name=["']growi-token["']\s+content=["']([^"']+)["']""", re.I)
-# Cualquier página del gestor sirve; se usa trafico.php porque es la que ya
-# consultamos para las campañas y está garantizado que existe.
-_PATH_TOKEN = "/paginas/trafico.php"
-
-
-def _growi_token(entry, account_id=None, refrescar=False):
-    """El x-growi-token de esta sesión, cacheado en la entrada de sesión.
-
-    Devuelve None si no se pudo leer: en ese caso el request sale sin el header
-    y se comporta como antes. Preferimos eso a bloquear todo el tráfico al CRM
-    por una página que no cargó; el envío igual detecta el rebote mudo y avisa.
-    """
-    if entry.get("token") and not refrescar:
-        return entry["token"]
-    try:
-        url = entry["cfg"].get("crm_url") or GROWI_CRM_URL
-        # OJO: con entry["session"] directo, no con _growi_request, que llamaría
-        # de vuelta a esta función y entraría en recursión infinita.
-        resp = entry["session"].get(f"{url}{_PATH_TOKEN}", timeout=15)
-        m = _TOKEN_RE.search(resp.text or "")
-        if not m:
-            print(f"[growi-web] no encontré el growi-token en {_PATH_TOKEN} "
-                  f"(cuenta {account_id}); mando sin él", flush=True)
-            return None
-        entry["token"] = m.group(1)
-        return entry["token"]
-    except Exception as e:
-        print(f"[growi-web] no pude leer el growi-token (cuenta {account_id}): {e!r}",
-              flush=True)
-        return None
-
-
-def _rebote_por_token(resp):
-    """¿El CRM rechazó el envío por el x-growi-token, sin haber insertado nada?
-
-    Dos firmas, porque el CRM cambió cómo lo cuenta:
-
-      - `token_caducado: true`, con el motivo escrito en `errors` ("esta pestaña
-        perdió el permiso de escritura…"). Es lo que contesta desde el 25/8/26.
-      - Sin nada: success:false, insertadas:0 y ni errors ni warnings ni
-        messages. Era la única firma antes de esa fecha.
-
-    La segunda sola no alcanzaba: cuando el CRM empezó a explicar el rechazo,
-    `errors` dejó de venir vacío, esta función devolvía False, y el envío moría
-    sin renovar el token ni reintentar. Dos días de órdenes rebotadas salieron
-    de ahí.
-
-    Se exige `insertadas` en cero en las dos: quien llama reintenta el POST, que
-    NO es idempotente, y reintentar algo que entró se lo cobra dos veces al
-    cliente.
-    """
-    try:
-        d = resp.json()
-    except Exception:
-        return False
-    if not isinstance(d, dict) or d.get("success") is not False or d.get("insertadas"):
-        return False
-    if d.get("token_caducado"):
-        return True
-    return not (d.get("errors") or d.get("warnings") or d.get("messages"))
+def _token_por_vencer(entry):
+    return getattr(entry["session"], "growi_expira", 0) - time.time() < _MARGEN_TOKEN
 
 
 def _olvidar_sesion(cfg):
@@ -925,21 +721,21 @@ def _get_growi_session(account_id):
     cfg = _account_crm_cfg(account_id)
     clave = _clave_sesion(cfg)
     entry = _growi_sessions.get(clave)
-    if entry is not None:
+    if entry is not None and not _token_por_vencer(entry):
         return entry
     with _lock_de_sesion(clave):
-        # Otro hilo pudo haberla abierto mientras esperábamos el lock.
+        # Otro hilo pudo haberla abierto (o renovado) mientras esperábamos.
         entry = _growi_sessions.get(clave)
-        if entry is None:
+        if entry is None or _token_por_vencer(entry):
             entry = _abrir_sesion(cfg, account_id=account_id)
         return entry
 
 
 def _crm_base(account_id=None):
-    """URL base del CRM de la cuenta logueada (para armar referers). Cae al .env.
+    """URL base del CRM de la cuenta logueada. Cae al .env.
 
-    has_request_context: también se llama desde hilos de fondo (el refresco de
-    ventas), donde tocar `session` explota.
+    has_request_context: también se llama desde hilos de fondo, donde tocar
+    `session` explota.
     """
     if account_id is None:
         account_id = session.get("account_id") if has_request_context() else None
@@ -954,44 +750,27 @@ def _crm_base(account_id=None):
 
 
 def _growi_sesion_caida(resp) -> bool:
-    """¿La respuesta indica que la sesión del CRM murió? Growi NO devuelve 401
-    cuando se vence la sesión (su timeout de inactividad, ~20 min): redirige al
-    login. Como seguimos el redirect, terminamos en login.php con status 200, y
-    antes eso se colaba como si fuera contenido válido — y nadie re-logueaba.
-    Detectamos ambos casos: el 401 y el redirect a la página de login.
-
-    El match es sobre el PATH y contra el login exacto, no un `"login" in url`.
-    Esa versión suelta daba positivo con cualquier URL que tuviera la palabra
-    (una query `?next=login`, un producto con "login" en el nombre), y un falso
-    positivo acá no es cosmético: dispara el reintento del POST a
-    enviar_trafico.php, que no es idempotente, y duplica la orden.
-    """
-    if resp.status_code == 401:
-        return True
-    from urllib.parse import urlparse
-    path = (urlparse(resp.url or "").path or "").lower()
-    return path.endswith("/cuenta/login.php") or path.endswith("/login.php")
+    """¿La API nos rechazó el token? Es un 401 y nada más: el CRM nuevo no
+    redirige al login, y un 401 lo corta el middleware de auth ANTES de tocar
+    nada, así que reintentarlo (incluso el envío de órdenes) es seguro."""
+    return resp.status_code == 401
 
 
 def _respuesta_de_orden_valida(resp) -> bool:
-    """True si el CRM ya nos contestó como CRM sobre una orden.
-
-    Si vino nuestro JSON con `success`/`insertadas`, el pedido LLEGÓ y se
-    procesó: pase lo que pase con la sesión, reintentarlo cargaría la orden dos
-    veces. Es el cinturón de seguridad del reintento.
-    """
+    """True si el CRM ya nos contestó como CRM sobre una orden (trae
+    `insertadas`). Si vino eso, el pedido se procesó: reintentarlo cargaría la
+    orden dos veces. Es el cinturón de seguridad del reintento."""
     try:
         data = resp.json()
     except Exception:
         return False
-    return isinstance(data, dict) and ("success" in data or "insertadas" in data)
+    return isinstance(data, dict) and "insertadas" in data
 
 
 # Solo se audita el ENVÍO DE ÓRDENES. El resto del tráfico al CRM (la hora del
-# server, el listado de ventas, el login) son consultas de apoyo que se repiten
-# todo el tiempo y no mueven plata: trazarlas llenaba la tabla de ruido y tapaba
-# lo único que hay que poder reconstruir cuando un vendedor reclama.
-_PATH_ENVIO_ORDENES = "/paginas/enviar_trafico.php"
+# server, el listado de campañas, el login) son consultas de apoyo que se
+# repiten todo el tiempo y no mueven plata: trazarlas llenaba la tabla de ruido.
+_PATH_ENVIO_ORDENES = f"{_API}/trafico/enviar"
 
 
 class _SinTraza:
@@ -1012,20 +791,19 @@ def _sin_traza():
 
 
 def _growi_request(method, path, account_id=None, **kwargs):
-    """GET/POST autenticado contra el CRM de la cuenta logueada, reintentando con
-    login fresco si la sesión murió (401 o redirect al login). account_id
-    explícito o el de la sesión.
+    """Request autenticado contra el CRM de la cuenta, reintentando con login
+    fresco si el token no vale (401). account_id explícito o el de la sesión.
 
-    Todo el tráfico al CRM pasa por acá, así que es también el único lugar donde
-    hay que auditar: el envío de órdenes queda en `growi_calls` con lo que se
-    mandó, lo que contestaron y cuántos relogins costó.
+    `path` es la ruta completa (con /api/v1). Todo el tráfico al CRM pasa por
+    acá, así que es también el único lugar donde hay que auditar: el envío de
+    órdenes queda en `growi_calls` con lo que se mandó, lo que contestaron y
+    cuántos relogins costó.
     """
     if account_id is None:
         account_id = session.get("account_id") if has_request_context() else None
     es_envio = path.split("?")[0] == _PATH_ENVIO_ORDENES
     # El envío de órdenes tiene su propio timeout: una tanda de 100+ comentarios
-    # tarda bastante más que una consulta, y con los 15s de las consultas se
-    # cortaba la lectura justo en el caso más caro — sin saber si la orden entró.
+    # tarda bastante más que una consulta.
     timeout = kwargs.pop("timeout", (10, 60) if es_envio else 15)
     entry = _get_growi_session(account_id)
     traza = (
@@ -1036,85 +814,53 @@ def _growi_request(method, path, account_id=None, **kwargs):
         if es_envio else _sin_traza()
     )
     with traza as tr:
-        # Igual que en growi_client: si el request no llega a salir, la traza
-        # igual tiene que poder mostrar con qué headers se intentó.
         tr.headers(kwargs.get("headers"))
-        rescates_token = 0
-        for intento in range(1, 5):
+        for intento in range(1, 4):
             tr.intento(intento)
             url = entry["cfg"].get("crm_url") or GROWI_CRM_URL
             tr.via(entry["cfg"].get("crm_proxy"))
-            # El token va en TODAS las llamadas, no solo en el envío: el CRM lo
-            # valida en cada endpoint del gestor y el navegador también lo manda
-            # siempre. Se arma acá adentro del loop porque después de un relogin
-            # la entrada (y con ella el token) cambia.
-            tok = _growi_token(entry, account_id)
-            if tok:
-                kwargs["headers"] = {**(kwargs.get("headers") or {}),
-                                     "x-growi-token": tok}
-                tr.headers(kwargs["headers"])
             resp = entry["session"].request(
                 method, f"{url}{path}", timeout=timeout, **kwargs
             )
             if not _growi_sesion_caida(resp):
-                # Envío rebotado por el token (ver _rebote_por_token). No insertó
-                # nada, así que reintentar es seguro. Dos rescates, en este orden:
-                #   1º renovar el token con la misma sesión — es lo barato y
-                #      alcanza cuando solo caducó él;
-                #   2º reloguear — el CRM dice "la sesión se renovó sola", y si
-                #      pasó eso el token nuevo sale de una sesión que ya no es la
-                #      nuestra y vuelve a rebotar.
-                if es_envio and rescates_token < 2 and _rebote_por_token(resp):
-                    rescates_token += 1
-                    print(f"[growi-web] el CRM rebotó el envío por el growi-token "
-                          f"(cuenta {account_id}): "
-                          f"{'renuevo el token' if rescates_token == 1 else 'relogueo'} "
-                          f"y reintento", flush=True)
-                    if rescates_token == 1:
-                        if _growi_token(entry, account_id, refrescar=True):
-                            continue
-                    else:
-                        _olvidar_sesion(entry["cfg"])
-                        entry = _abrir_sesion(_account_crm_cfg(account_id),
-                                              account_id=account_id)
-                        continue
                 tr.respuesta(resp)
                 return resp
-            # La sesión parece caída. Antes de reintentar un POST que NO es
-            # idempotente, comprobamos que el CRM no haya contestado ya sobre la
-            # orden: si mandó su JSON, el pedido se procesó y reintentarlo la
-            # duplicaría. Ese es el único caso en que preferimos devolver una
-            # respuesta "rara" antes que arriesgar un cobro doble.
+            # Cinturón de seguridad: si igual vino la respuesta de una orden
+            # procesada, no se reintenta (duplicaría la carga).
             if es_envio and _respuesta_de_orden_valida(resp):
-                print(f"[growi-web] la sesión parecía caída pero el CRM ya respondió "
-                      f"sobre la orden: NO reintento (cuenta {account_id})", flush=True)
                 tr.respuesta(resp)
                 return resp
-            print(f"[growi-web] sesión caída ({resp.status_code}, url={resp.url}) en "
-                  f"intento {intento}/4 para {path} (cuenta {account_id}), relogueando", flush=True)
+            print(f"[growi-web] token rechazado (401) en intento {intento}/3 para "
+                  f"{path} (cuenta {account_id}), relogueando", flush=True)
             _olvidar_sesion(entry["cfg"])
             entry = _abrir_sesion(_account_crm_cfg(account_id), account_id=account_id)
-        # Se agotaron los reintentos con la sesión cayéndose una y otra vez.
-        #
-        # Ojo con leer esto como "probó 4 logins": no llega hasta acá con el login
-        # rechazado. `_abrir_sesion` verifica la sesión y levanta GrowiAuthError en
-        # el PRIMER relogin que no abre, así que ese caso sale por otro lado, con
-        # el detalle de `_detalle_login`. Acá se llega solo si cada relogin abre
-        # bien y la sesión se muere igual entre un request y el siguiente — que es
-        # el síntoma de la sesión atada a una IP que rota, o de otra sesión del
-        # mismo usuario de Growi pisando la nuestra.
+        # Cada relogin abrió bien (si no, _abrir_sesion habría levantado
+        # GrowiAuthError) y el token nuevo se rechazó igual.
         raise GrowiAuthError(
-            f"La sesión de Growi se cayó {intento} veces seguidas en {path}, "
-            "reabriéndola cada vez. El login funciona, así que no son las "
-            "credenciales: es la IP de salida rotando, o alguien más usando el "
-            "mismo usuario de Growi al mismo tiempo."
+            f"El CRM rechazó el token {intento} veces seguidas en {path}, aunque "
+            "el login funciona. Puede que el usuario de Growi no tenga permiso "
+            "para esa sección, o que la API haya vuelto a cambiar."
         )
 
 
+def _api(method, path, account_id=None, **kwargs):
+    """Atajo para la API del CRM: `path` sin el /api/v1, devuelve el JSON ya
+    parseado y convierte cualquier error de la API en GrowiApiError con el
+    mensaje que mandó el CRM."""
+    resp = _growi_request(method, f"{_API}{path}", account_id=account_id, **kwargs)
+    try:
+        data = resp.json()
+    except ValueError:
+        raise GrowiApiError(resp.status_code,
+                            f"El CRM respondió algo que no es JSON (HTTP {resp.status_code}) "
+                            f"en {path.split('?')[0]}")
+    if resp.status_code >= 400:
+        raise GrowiApiError(resp.status_code, _mensaje_api(resp), data)
+    return data
+
+
 def _growi_relogin(account_id=None):
-    """Tira la sesión guardada del CRM y abre una nueva. Para los casos que
-    _growi_request no detecta como 'sesión caída': el CRM contesta 200 pero con
-    HTML/vacío en vez del JSON esperado."""
+    """Tira la sesión guardada del CRM y abre una nueva."""
     if account_id is None:
         account_id = session.get("account_id")
     cfg = _account_crm_cfg(account_id)
@@ -1897,24 +1643,6 @@ def _encolar_pendiente(post_url, comentarios, ordenes_crm, cliente_ig, error,
         return None
 
 
-@app.route("/api/nombre_red", methods=["GET"])
-@require_login
-def nombre_red():
-    red_id = request.args.get("red", "1")
-    try:
-        resp = _growi_request(
-            "GET", "/paginas/obtener_nombre.php",
-            params={"red": red_id},
-            headers={"referer": f"{_crm_base()}/paginas/trafico.php"},
-        )
-        resp.raise_for_status()
-        return resp.text, resp.status_code, {"Content-Type": resp.headers.get("Content-Type", "text/plain")}
-    except CredencialAusente:
-        raise    # que llegue al errorhandler y lo mande al login
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
 def _mi_whatsapp() -> str:
     """A qué WhatsApp se le manda la tanda al que está logueado.
 
@@ -2069,23 +1797,126 @@ def repartir_wa():
     return jsonify(body), resp.status_code
 
 
+# ── Catálogo, cotización y reloj del CRM ───────────────────────────────────────
+# Los endpoints de acá abajo mantienen la forma de respuesta que el front ya
+# conocía de las páginas PHP viejas (obtener_productos_con_precios.php,
+# obtenercostotrafico.php, obtener_demora.php, server_time_ar.php), pero ahora
+# la arman a partir de la API nueva. Así el cambio de CRM no toca el front.
+
+# Las redes sociales casi no cambian: se cachean una hora, compartidas.
+_RRSS_CACHE = {"ts": 0.0, "lista": []}
+_RRSS_TTL = 3600
+# El catálogo es por red y por cuenta (cada usuario ve sus productos). 10 min:
+# lo suficiente para que abrir el selector no le pegue al CRM cada vez, y lo
+# bastante corto para que un producto nuevo aparezca en el día.
+_CATALOGO_CACHE = {}
+_CATALOGO_TTL = 600
+
+
+def _redes(account_id=None):
+    if _RRSS_CACHE["lista"] and time.time() - _RRSS_CACHE["ts"] < _RRSS_TTL:
+        return _RRSS_CACHE["lista"]
+    lista = (_api("GET", "/trafico/lookups/rrss", account_id=account_id) or {}).get("data") or []
+    _RRSS_CACHE.update(ts=time.time(), lista=lista)
+    return lista
+
+
+def _catalogo(rrss_id, account_id=None, usar_cache=True):
+    """Productos del CRM para una red: GET /trafico/lookups/productos."""
+    if account_id is None:
+        account_id = session.get("account_id") if has_request_context() else None
+    rrss_id = int(rrss_id)
+    clave = (account_id, rrss_id)
+    hit = _CATALOGO_CACHE.get(clave)
+    if usar_cache and hit and time.time() - hit[0] < _CATALOGO_TTL:
+        return hit[1]
+    lista = (_api("GET", f"/trafico/lookups/productos?rrss_id={rrss_id}",
+                  account_id=account_id) or {}).get("data") or []
+    _CATALOGO_CACHE[clave] = (time.time(), lista)
+    return lista
+
+
+def _cotizar(producto_id, rrss_id, cantidad, account_id=None, venta_id=None):
+    """GET /trafico/cotizar: costo, demora y rango de un producto. Es la misma
+    cotización que usa el panel de Growi y la que después descuenta el CRM."""
+    params = {"cantidad": int(cantidad), "producto_id": int(producto_id),
+              "rrss_id": int(rrss_id), "partes": 1}
+    if venta_id:
+        params["venta_id"] = int(venta_id)
+    return (_api("GET", "/trafico/cotizar", account_id=account_id, params=params)
+            or {}).get("data") or {}
+
+
+def _dt_ar(texto):
+    """ISO del CRM ("2026-12-01T14:48:00-03:00" o "...000000Z") → datetime
+    naive en hora de Argentina. None si no se puede leer."""
+    from datetime import datetime, timezone, timedelta
+    if not texto:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(texto).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone(timedelta(hours=-3))).replace(tzinfo=None)
+    return dt
+
+
+def _reloj_crm(account_id=None):
+    """(ahora, min_programada) del CRM, en hora AR. min_programada es lo más
+    temprano que acepta para una orden programada. (None, None) si no contesta."""
+    try:
+        d = (_api("GET", "/trafico/reloj", account_id=account_id) or {}).get("data") or {}
+        return _dt_ar(d.get("ahora")), _dt_ar(d.get("min_programada"))
+    except CredencialAusente:
+        raise
+    except Exception as e:
+        print(f"[reloj] el CRM no me dio la hora ({e!r})", flush=True)
+        return None, None
+
+
+@app.route("/api/nombre_red", methods=["GET"])
+@require_login
+def nombre_red():
+    red_id = str(request.args.get("red", "1"))
+    try:
+        red = next((r for r in _redes() if str(r.get("id")) == red_id), {})
+        return jsonify({"nombres": {"red": red.get("nombre") or ""}})
+    except CredencialAusente:
+        raise    # que llegue al errorhandler y lo mande al login
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/api/costo_trafico", methods=["POST"])
 @require_login
 def costo_trafico():
-    data = request.get_json()
+    """Rango y costo de un producto: {cantmin, cantmax, costoTrafico, demora}.
+
+    Sin cantidad solo se devuelve el rango (sale del catálogo, sin cotizar)."""
+    data = request.get_json() or {}
     try:
-        resp = _growi_request(
-            "POST", "/paginas/obtenercostotrafico.php",
-            json=data,
-            headers={
-                "referer": f"{_crm_base()}/paginas/trafico.php",
-                "content-type": "application/json",
-            },
-        )
-        resp.raise_for_status()
-        return resp.text, resp.status_code, {"Content-Type": resp.headers.get("Content-Type", "text/plain")}
+        rrss = int(data.get("redsocial") or 1)
+        producto = int(data.get("producto") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Producto o red social inválidos"}), 400
+    try:
+        cant = int(float(data.get("cant_solicitada") or 0))
+    except (TypeError, ValueError):
+        cant = 0
+    try:
+        p = next((x for x in _catalogo(rrss) if x.get("id") == producto), None)
+        out = {"cantmin": (p or {}).get("cant_min"), "cantmax": (p or {}).get("cant_max"),
+               "costoTrafico": None, "demora": None}
+        if cant > 0:
+            c = _cotizar(producto, rrss, cant)
+            out.update(cantmin=c.get("cant_min", out["cantmin"]),
+                       cantmax=c.get("cant_max", out["cantmax"]),
+                       costoTrafico=None if c.get("sin_precio") else c.get("costo"),
+                       demora=c.get("demora"))
+        return jsonify(out)
     except CredencialAusente:
-        raise    # que llegue al errorhandler y lo mande al login
+        raise
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -2093,18 +1924,22 @@ def costo_trafico():
 @app.route("/api/demora", methods=["GET"])
 @require_login
 def demora():
-    redsocial = request.args.get("redsocial", "")
-    producto  = request.args.get("producto", "")
+    """Demora estimada (minutos) de un producto. El front la pide por NOMBRE de
+    red y de producto, como pedía obtener_demora.php; acá se traducen a ids."""
+    red_nombre = (request.args.get("redsocial") or "").strip().casefold()
+    prod_nombre = request.args.get("producto", "")
     try:
-        resp = _growi_request(
-            "GET", "/paginas/obtener_demora.php",
-            params={"redsocial": redsocial, "producto": producto},
-            headers={"referer": f"{_crm_base()}/paginas/trafico.php"},
-        )
-        resp.raise_for_status()
-        return resp.text, resp.status_code, {"Content-Type": resp.headers.get("Content-Type", "text/plain")}
+        red = next((r for r in _redes()
+                    if str(r.get("nombre") or "").casefold() == red_nombre), None)
+        rrss = int((red or {}).get("id") or request.args.get("rrss") or 1)
+        p = _ordenes.buscar_producto({"prod": prod_nombre}, _catalogo(rrss))
+        if not p:
+            return jsonify({"demora": ""})
+        c = _cotizar(p["id"], rrss, p.get("cant_min") or 1)
+        d = c.get("demora")
+        return jsonify({"demora": "" if d in (None, "") else str(d)})
     except CredencialAusente:
-        raise    # que llegue al errorhandler y lo mande al login
+        raise
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -2112,143 +1947,58 @@ def demora():
 @app.route("/api/productos", methods=["GET"])
 @require_login
 def productos():
-    rrss_id = request.args.get("rrss", "1")
-
-    def _traer():
-        resp = _growi_request(
-            "GET", "/paginas/obtener_productos_con_precios.php",
-            params={"rrss": rrss_id},
-            headers={"referer": f"{_crm_base()}/paginas/trafico.php"},
-        )
-        resp.raise_for_status()
-        return resp.json()   # si el CRM devolvió HTML (sesión rara), esto revienta
-
+    """Catálogo de una red agrupado por categoría, con la forma que tenía
+    obtener_productos_con_precios.php: {categoría: [{id, label, comentario,
+    obscoment}]}. `comentario` = comentarios del equipo (los que generamos con
+    IA); `obscoment` = comentarios de panel (1759 JAP, custom)."""
     try:
-        return jsonify(_traer())
+        rrss_id = int(request.args.get("rrss", "1"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Red social inválida"}), 400
+    try:
+        grupos = {}
+        for p in _catalogo(rrss_id, usar_cache=request.args.get("fresh") != "1"):
+            grupos.setdefault(p.get("categoria") or "Otros", []).append({
+                "id": p.get("id"),
+                "label": p.get("nombre") or "",
+                "comentario": bool(p.get("escomentario")),
+                "obscoment": bool(p.get("comentarios_en_observacion")),
+                "cantmin": p.get("cant_min"),
+                "cantmax": p.get("cant_max"),
+            })
+        return jsonify(grupos)
     except CredencialAusente:
         raise    # que llegue al errorhandler y lo mande al login
     except Exception as e:
-        # Segundo intento con login fresco: el CRM a veces contesta 200 con una
-        # página en vez del JSON, y eso _growi_request no lo ve como sesión caída.
-        print(f"[growi-web] productos falló ({e}); relogueo y reintento", flush=True)
-        try:
-            _growi_relogin()
-            return jsonify(_traer())
-        except CredencialAusente:
-            raise
-        except Exception as e2:
-            return jsonify({"error": str(e2)}), 500
+        print(f"[growi-web] productos falló: {e!r}", flush=True)
+        return jsonify({"error": str(e)}), 500
 
 
 @app.route("/api/server_time_ar", methods=["GET"])
 @require_login
 def server_time_ar():
-    import random
     try:
-        resp = _growi_request(
-            "GET", "/paginas/server_time_ar.php",
-            params={"_": random.random()},
-            headers={"referer": f"{_crm_base()}/paginas/trafico.php"},
-        )
-        resp.raise_for_status()
-        return jsonify(resp.json())
+        ahora, _ = _reloj_crm()
+        if ahora is None:
+            raise RuntimeError("sin hora del CRM")
+        return jsonify({"ymdhmAR": ahora.strftime("%Y-%m-%d %H:%M")})
     except Exception as e:
         # Un reloj NO puede mandar a nadie al login. Esto es una consulta
         # auxiliar del envío de tráfico: el front la pide y una línea después
         # postea /api/enviar_trafico, en el mismo click. Cuando acá salía un 401
         # con `relogin`, el interceptor navegaba al login en el acto y el POST
-        # nunca llegaba a guardar la orden en "Órdenes que no entraron": el
-        # vendedor perdía el trabajo por culpa de una consulta de la hora.
-        # Se contesta la hora AR local, que es el mismo fallback que ya usa
-        # _fecha_ar_crm, y el que decide mandar al login es el POST del envío.
+        # nunca llegaba a guardar la orden en "Órdenes que no entraron".
         print(f"[server_time_ar] el CRM no me dio la hora ({e!r}); uso la AR local",
               flush=True)
         return jsonify({"ymdhmAR": _ordenes.ahora_ar_texto(), "fallback": True})
 
 
-def _fecha_ar_crm(account_id=None):
-    """La fecha del día EN ARGENTINA, que es la que tiene que llevar la orden.
+class OrdenInvalida(RuntimeError):
+    """La orden no se puede traducir al CRM (producto que ya no existe, una
+    lista de comentarios vacía). Se frena antes de mandar, con un mensaje que
+    el vendedor puede accionar; reintentarla igual no la arreglaría."""
 
-    Se le pregunta al CRM (es el reloj que después usa el gestor para filtrar) y
-    solo si no contesta se calcula localmente. Nunca `date.today()`: los
-    contenedores corren en UTC, así que a partir de las 21:00 AR devolvía la
-    fecha del día siguiente y la orden quedaba fuera del listado de hoy.
-    """
-    try:
-        import random
-        ts_resp = _growi_request(
-            "GET", "/paginas/server_time_ar.php", account_id=account_id,
-            params={"_": random.random()},
-            headers={"referer": f"{_crm_base(account_id)}/paginas/trafico.php"},
-        )
-        fecha = (ts_resp.json().get("ymdhmAR") or "")[:10]  # "2026-06-25"
-        if fecha:
-            return fecha
-        print("[fecha] el CRM no devolvió ymdhmAR; uso la hora AR local", flush=True)
-    except Exception as e:
-        print(f"[fecha] no pude pedirle la hora al CRM ({e!r}); uso la hora AR local", flush=True)
-    return _ordenes.fecha_ar_hoy()
-
-
-def _precio_real_de(o, account_id):
-    """Le pregunta al CRM cuánto cuesta REALMENTE esta orden.
-
-    El costo venía tal cual del navegador y se reenviaba al CRM sin mirarlo: con
-    las devtools abiertas, cualquiera podía mandar `costo: 0` y el backend lo
-    firmaba, incluido el `resto` de la campaña. Acá se recalcula contra
-    obtenercostotrafico.php, que es la misma fuente que usa la pantalla.
-
-    Devuelve None si no se puede averiguar (el CRM no contesta, la orden no trae
-    producto). En ese caso NO se bloquea el envío: dejar a un vendedor sin poder
-    trabajar porque una consulta auxiliar falló es peor que el riesgo que cubre,
-    y el CRM valida el costo de su lado igual.
-    """
-    producto = o.get("producto_id") or o.get("productoId")
-    redsocial = o.get("redsocial_id") or o.get("redsocialId")
-    if not producto or not redsocial:
-        return None
-    try:
-        cantidad = int(float(o.get("cantidad") or o.get("cant_inicial") or 0))
-    except (TypeError, ValueError):
-        return None
-    if cantidad <= 0:
-        return None
-    try:
-        resp = _growi_request(
-            "POST", "/paginas/obtenercostotrafico.php", account_id=account_id,
-            json={"redsocial": str(redsocial), "producto": str(producto),
-                  "cant_solicitada": cantidad},
-            headers={"referer": f"{_crm_base(account_id)}/paginas/trafico.php",
-                     "content-type": "application/json"},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        costo = (resp.json() or {}).get("costoTrafico")
-        return None if costo is None else float(costo)
-    except Exception as e:
-        print(f"[precio] no pude verificar el costo de '{o.get('prod')}' ({e!r}); "
-              f"uso el que mandó el front", flush=True)
-        return None
-
-
-# Diferencia que se tolera entre el costo del front y el del CRM. Los precios
-# vienen con 4 decimales, así que esto solo absorbe el ruido del float.
-_TOLERANCIA_COSTO = 0.0001
-
-
-def _corregir_costo(o, account_id):
-    """Pisa el costo de la orden con el del CRM cuando difieren."""
-    real = _precio_real_de(o, account_id)
-    if real is None:
-        return
-    try:
-        declarado = float(o.get("costo") or 0)
-    except (TypeError, ValueError):
-        declarado = 0.0
-    if abs(declarado - real) > _TOLERANCIA_COSTO:
-        print(f"[precio] '{o.get('prod')}' x{o.get('cantidad')}: el front dijo "
-              f"{declarado} y el CRM dice {real}. Mando el del CRM.", flush=True)
-        o["costo"] = real
+    motivo = None
 
 
 class CuentaSinCRM(RuntimeError):
@@ -2384,10 +2134,85 @@ def _recordar_campana_del_cliente(account_id, cliente_ig, fondos):
         print(f"[fondos] no pude presetear la campaña #{idventa} de @{ig}: {e!r}", flush=True)
 
 
+def _interpretar_envio(resp, idventa):
+    """La respuesta de POST /trafico/enviar, interpretada en common/ordenes.py.
+    El pedido de confirmación por saldo se convierte en SaldoInsuficiente, que
+    el front ya sabe resolver (elegir otra campaña)."""
+    try:
+        data = resp.json()
+    except ValueError:
+        # El CRM contestó algo que no es JSON (una página de error, por
+        # ejemplo). No lo damos por bueno en silencio.
+        raise RuntimeError(
+            f"El CRM respondió algo inesperado (no es JSON, HTTP {resp.status_code}): "
+            f"{resp.text[:200]}")
+    try:
+        crm = _ordenes.interpretar_envio(resp.status_code, data)
+    except ValueError as e:
+        raise RuntimeError(str(e))
+    if crm.get("en_espera"):
+        raise SaldoInsuficiente(
+            f"La campaña #{idventa} no tiene saldo para toda la orden "
+            f"(faltan ${crm['en_espera']['faltante']:.2f}): parte quedaría En "
+            "Espera hasta que un supervisor la libere. No mandamos nada. Elegí "
+            "otra campaña con saldo o cargale plata a esta y reintentá.",
+            idventa=idventa)
+    return crm
+
+
+def _a_ordenes_api(ordenes, account_id):
+    """Traduce la tanda a la forma del CRM nuevo (ver common/ordenes.py). El
+    catálogo de cada red se pide fresco: es lo que dice qué producto es de
+    comentarios y cuál no, y mandar con un catálogo viejo cargaría otra cosa."""
+    ahora, minimo = _reloj_crm(account_id)
+    if ahora is None:
+        ahora = _ordenes._parse_fecha(_ordenes.ahora_ar_texto())
+    catalogos, salida = {}, []
+    for o in ordenes:
+        try:
+            rrss = int(o.get("redsocial_id") or o.get("redsocialId") or 1)
+        except (TypeError, ValueError):
+            rrss = 1
+        if rrss not in catalogos:
+            catalogos[rrss] = _catalogo(rrss, account_id, usar_cache=False)
+        try:
+            salida.extend(_ordenes.a_formato_api(o, catalogos[rrss], ahora=ahora,
+                                                 min_programada=minimo))
+        except ValueError as e:
+            raise OrdenInvalida(str(e))
+    if not salida:
+        raise OrdenInvalida("No quedó ninguna orden para mandar: las listas de "
+                            "comentarios vinieron vacías.")
+    return salida
+
+
+def _costo_de(api_ordenes, idventa, account_id, declarado):
+    """Cuánto le va a descontar el CRM a la campaña por esta tanda.
+
+    El costo venía tal cual del navegador; con las devtools abiertas cualquiera
+    podía mandar `costo: 0`. Ahora el CRM calcula el costo él mismo al insertar,
+    así que esto ya no es una defensa: sirve para cortar ANTES de mandar cuando
+    la campaña no alcanza (con un mensaje claro). Si alguna cotización falla se
+    usa lo que dijo el front: no frenamos a nadie por una consulta auxiliar."""
+    total = 0.0
+    for o in api_ordenes:
+        try:
+            c = _cotizar(o["producto_id"], o["rrss_id"], o["cantidad"],
+                         account_id=account_id, venta_id=idventa)
+            total += float(c.get("costo") or 0)
+        except CredencialAusente:
+            raise
+        except Exception as e:
+            print(f"[precio] no pude cotizar el producto {o.get('producto_id')} "
+                  f"x{o.get('cantidad')} ({e!r}); uso el costo del front", flush=True)
+            return declarado
+    return total
+
+
 def _enviar_ordenes_crm_impl(ordenes, *, post_url="", cliente_ig="", idventa_elegida="",
                              disponible=None, account_id=None, user_id=None,
                              username=None, origen="web"):
-    """Manda al CRM órdenes YA normalizadas (forma de enviar_trafico.php).
+    """Manda al CRM órdenes YA normalizadas (forma de normalizar_orden).
 
     Es el ÚNICO camino de salida de órdenes del panel: lo usan tanto el tráfico
     (followers, likes…) como los comentarios. Que sea uno solo es el punto: los
@@ -2395,9 +2220,9 @@ def _enviar_ordenes_crm_impl(ordenes, *, post_url="", cliente_ig="", idventa_ele
     .env, y por eso aparecían cargados a nombre de otro vendedor y en otra
     campaña.
 
-    Devuelve (data, texto, status) con la respuesta del CRM ya parseada. Las
-    excepciones suben tal cual para que quien llama decida (el envío del panel
-    las muestra; el de la cola las encola y reintenta).
+    Devuelve (data, texto, status) con la respuesta del CRM ya interpretada
+    (ver _interpretar_envio). Las excepciones suben tal cual para que quien
+    llama decida (el envío del panel las muestra; el reintento las encola).
     """
     # Antes de nada: ¿sabemos a nombre de quién va esta orden? Si la cuenta no
     # tiene CRM propio, la config cae al .env y la orden termina cargada en el
@@ -2415,88 +2240,40 @@ def _enviar_ordenes_crm_impl(ordenes, *, post_url="", cliente_ig="", idventa_ele
         print("[growi-web] envío SIN account_id: sale con las credenciales del "
               ".env (admin o modo legacy)", flush=True)
 
-    # De qué campaña salen los FONDOS: la asignada al cliente, si no la última
-    # campaña de su propio perfil, y recién si no hay ninguna la de por defecto.
-    # Antes iba fija la del .env y todo el tráfico se descontaba de la misma.
-    # idventa: cuando el post no es de ningún cliente, el front deja elegir a
-    # mano de cuál de las campañas propias sale la plata; esa elección manda.
-    cfg = _account_crm_cfg(account_id)
+    # De qué campaña salen los FONDOS: la elegida en el envío, la asignada al
+    # cliente, la última de su propio perfil o la de por defecto. A nombre de
+    # quién va ya no se manda: el CRM nuevo lo saca del token.
     fondos = resolver_venta(account_id, cliente_ig, idventa_elegida=idventa_elegida,
                             refrescar=True)
     idventa, idvendedor = fondos["idventa"], fondos["idvendedor"]
     print(f"[fondos] @{cliente_ig or '—'} → idventa {idventa} "
           f"({fondos['origen']}: {fondos['detalle']}, saldo {fondos['saldo']})", flush=True)
-
-    # Último recurso antes de frenar al vendedor: si el idvendedor no estaba
-    # guardado (cuenta vieja que no volvió a loguearse) ni vino en la campaña,
-    # se le pregunta al CRM en el momento y se guarda para la próxima. Cuesta un
-    # request y solo pasa una vez por cuenta.
-    if account_id is not None and idventa and not idvendedor:
-        print(f"[fondos] sin idvendedor para la cuenta {account_id}; se lo pregunto "
-              f"al CRM antes de cortar", flush=True)
-        idvendedor = _idvendedor_del_crm(account_id)
-        if idvendedor and _repo is not None:
-            try:
-                _repo.guardar_idvendedor(account_id, idvendedor)
-            except Exception as e:
-                print(f"[fondos] no pude guardar el idvendedor: {e!r}", flush=True)
-
-    # Si aun así no se sabe a nombre de quién va la orden, se corta. Antes acá
-    # había un fallback silencioso a los ids del .env: la orden salía por la
-    # sesión del vendedor pero cargada al dueño de la agencia y descontada de su
-    # campaña. Mejor no mandar y que alguien complete la ficha.
-    if account_id is not None and not (idvendedor and idventa):
-        falta = "el ID de vendedor" if not idvendedor else "la campaña"
+    try:
+        idventa_num = int(str(idventa).strip())
+    except (TypeError, ValueError):
+        idventa_num = 0
+    if idventa_num <= 0:
         raise CuentaSinCRM(
-            f"No pudimos determinar {falta} de tu cuenta en Growi, así que la "
-            "orden no se puede cargar a tu nombre. Elegí una campaña y reintentá; "
-            "si sigue igual, pedile al admin que complete tu ficha.",
-            # Elegir una campaña también resuelve el caso del idvendedor: el
-            # listado de campañas trae el `data-idvendedor` de cada una.
+            "No pudimos determinar de qué campaña sale esta orden. Elegí una "
+            "campaña y reintentá; si sigue igual, pedile al admin que revise tu "
+            "ficha.",
             motivo="sin_campania",
         )
 
-    # El disponible que informamos al CRM es el saldo REAL de esa campaña; el
-    # valor de config queda como respaldo si no se pudo leer.
-    if disponible is None:
-        if fondos["saldo"] is not None:
-            disponible = fondos["saldo"]
-        else:
-            try:
-                disponible = float(cfg.get("crm_disponible") or DISPONIBLE)
-            except (TypeError, ValueError):
-                disponible = DISPONIBLE
-    disponible = float(disponible)
-
-    crm_base = _crm_base(account_id)
-
-    # El precio lo dice el CRM, no el navegador (ver _precio_real_de). Y una
-    # orden programada sin fecha se programaría en la nada: se le pone la hora
-    # de Argentina del momento, igual que hace el front con el tráfico.
+    api_ordenes = _a_ordenes_api(ordenes, account_id)
+    declarado = 0.0
     for o in ordenes:
-        o["disponible"] = disponible
-        _corregir_costo(o, account_id)
-        # producto_id es nuestro, para poder consultar el precio: al CRM no le
-        # va (enviar_trafico.php identifica el producto por nombre).
-        o.pop("producto_id", None)
-        o.pop("productoId", None)
-        if o.get("programado") and not o.get("fecha_programada"):
-            o["fecha_programada"] = _ordenes.ahora_ar_texto()
-            print(f"[orden] '{o.get('prod')}' venía programada sin fecha; "
-                  f"le pongo la hora AR de ahora ({o['fecha_programada']})", flush=True)
+        try:
+            declarado += float(o.get("costo") or 0)
+        except (TypeError, ValueError):
+            pass
+    costo_total = _costo_de(api_ordenes, idventa_num, account_id, declarado)
 
-    costo_total = sum(float(o.get("costo", 0)) for o in ordenes)
-
-    # ¿Alcanza la plata? Se chequea contra el saldo REAL leído del CRM recién
-    # ahora (fondos["saldo"], con refrescar=True), no contra `disponible`: ese
-    # cae a un valor de respaldo del .env cuando no se pudo leer la campaña, y
-    # comparar contra un número inventado rebota órdenes buenas.
-    #
-    # Solo aplica a las órdenes que cuestan: una tanda de puros comentarios da
-    # costo_total 0 y no toca el saldo, así que pasa aunque la campaña esté en
-    # cero. Es el caso normal de un cliente al que solo se le comenta.
+    # ¿Alcanza la plata? Contra el saldo REAL leído del CRM recién ahora
+    # (fondos["saldo"], con refrescar=True). Una tanda de puros comentarios da
+    # costo 0 y pasa aunque la campaña esté en cero.
     saldo_real = fondos["saldo"]
-    if saldo_real is not None and costo_total > 0 and costo_total > float(saldo_real):
+    if saldo_real is not None and costo_total > 0 and costo_total > float(saldo_real) + 1e-6:
         print(f"[fondos] CORTE por saldo: campaña {idventa} tiene "
               f"${float(saldo_real):.4f} y la orden cuesta ${costo_total:.4f}", flush=True)
         falta = costo_total - float(saldo_real)
@@ -2508,25 +2285,7 @@ def _enviar_ordenes_crm_impl(ordenes, *, post_url="", cliente_ig="", idventa_ele
             saldo=float(saldo_real), costo=costo_total, idventa=idventa,
         )
 
-    payload = {
-        "idvendedor": idvendedor,
-        "idventa":    idventa,
-        "fecha":      _fecha_ar_crm(account_id),
-        "vendedor":   " ",
-        "cant_enviada": 0,
-        "aprobada":   "Aprobado",
-        "ordenes":    ordenes,
-        "creador":    idvendedor,
-        "disponible": disponible,
-        "resto":      round(disponible - costo_total, 6),
-        "costo_orden": round(costo_total, 6),
-    }
-
-    req_headers = {
-        "referer":      f"{crm_base}/paginas/trafico.php",
-        "content-type": "application/json; charset=UTF-8",
-        "x-requested-with": "XMLHttpRequest",
-    }
+    payload = {"venta_id": idventa_num, "ordenes": api_ordenes, "origen": "panel"}
 
     # El contexto le pone nombre y apellido a la traza: de qué post, de qué
     # cliente y de qué campaña salió la plata. Sin esto, la fila del envío es un
@@ -2536,23 +2295,13 @@ def _enviar_ordenes_crm_impl(ordenes, *, post_url="", cliente_ig="", idventa_ele
                         client_ig_username=cliente_ig,
                         idventa=idventa, idvendedor=idvendedor,
                         costo=round(costo_total, 6)):
-        resp = _growi_request(
-            "POST", "/paginas/enviar_trafico.php", account_id=account_id,
-            json=payload, headers=req_headers,
-        )
+        resp = _growi_request("POST", _PATH_ENVIO_ORDENES, account_id=account_id,
+                              json=payload)
         print(f"[enviar_trafico] respuesta CRM ({resp.status_code}): {resp.text[:2000]}", flush=True)
-        resp.raise_for_status()
-        try:
-            data = resp.json()
-        except ValueError:
-            # El CRM contestó algo que no es JSON (una página de error, por
-            # ejemplo). No lo damos por bueno en silencio.
-            raise RuntimeError(
-                f"El CRM respondió algo inesperado (no es JSON): {resp.text[:200]}"
-            )
+        data = _interpretar_envio(resp, idventa)
         # La orden entró con ESTA campaña: si es otra que la que tenía la ficha,
         # queda preseteada para los próximos envíos del cliente.
-        if isinstance(data, dict) and data.get("success"):
+        if data.get("success"):
             _recordar_campana_del_cliente(account_id, cliente_ig, fondos)
         return data, resp.text, resp.status_code
 
@@ -2612,7 +2361,7 @@ def _mensaje_de_error_de_envio(e):
     Los de red se resumen sin volcarle el traceback con la IP y el puerto del
     proxy, que es lo que se veía antes en pantalla.
     """
-    if isinstance(e, (CuentaSinCRM, SaldoInsuficiente)):
+    if isinstance(e, (CuentaSinCRM, SaldoInsuficiente, OrdenInvalida, GrowiApiError)):
         return str(e)
     if isinstance(e, CredencialAusente):
         # No es un rechazo del CRM: no tenemos su contraseña en memoria. El texto
@@ -2724,7 +2473,9 @@ def enviar_trafico():
     # proponerla nunca más para ese cliente. Se quemaban números con cada fallo.
     _registrar_uso_de_ordenes("enviar_trafico", ordenes, crm,
                               post_url=data.get("url"), cliente_ig=cliente_ig)
-    return texto, status, {"Content-Type": "application/json"}
+    # Lo interpretado, no el texto crudo: el front lee success/insertadas/
+    # errors, que es la forma vieja, y la API nueva contesta con otra.
+    return jsonify({k: v for k, v in crm.items() if k != "raw"})
 
 
 # ── Menú de admin self-serve (TAREA 3) ──────────────────────────────────────────
@@ -2882,38 +2633,49 @@ def admin_usuarios_update(user_id):
 
 # --- Clientes (scoped al vendedor elegido: ?vendedor=<account_id>) ---
 # ── Campañas / ventas del CRM (de dónde salen los fondos) ───────────────────────
-# El CRM no expone un JSON: la grilla del paso 1 de trafico.php se puebla con
-# POST /paginas/traer_campanas.php (antiguas=0 activas, =1 también las viejas) y
-# devuelve HTML con un botón por campaña que trae todo en data-attributes.
-# Ya viene acotado al vendedor logueado, así que cada cuenta ve solo las suyas.
-# OJO: el CRM mezcla comillas simples y dobles en esos atributos.
-_VENTA_BTN_RE = re.compile(
-    r"""<button[^>]*seleccionar-cliente[^>]*>""", re.I)
-_VENTA_ATTR_RE = re.compile(r"""(data-[\w-]+)\s*=\s*["']([^"']*)["']""")
+# GET /trafico/campanas es el listado del paso 1 del tráfico en el panel de
+# Growi: paginado, acotado al usuario logueado, y con `antiguas=1` suma las
+# viejas. Se traduce a la misma forma que salía del HTML de traer_campanas.php,
+# que es la que consume el resto del sistema (front incluido).
+_CAMPANAS_POR_PAGINA = 100
+_CAMPANAS_MAX_PAGINAS = 20
 
 
-def _parse_ventas(html):
-    ventas, vistos = [], set()
-    for btn in _VENTA_BTN_RE.findall(html):
-        a = dict(_VENTA_ATTR_RE.findall(btn))
-        idventa = (a.get("data-id") or "").strip()
-        if not idventa or idventa in vistos:
-            continue
-        vistos.add(idventa)
-        ventas.append({
-            "idventa": idventa,
-            "idvendedor": (a.get("data-idvendedor") or "").strip(),
-            "nombre": (a.get("data-nombre") or "").strip(),
-            "correo": (a.get("data-correo") or "").strip(),
-            "vendedor": (a.get("data-vendedor") or "").strip(),
-            "estado": (a.get("data-estadoventa") or "").strip(),
-            "disponible": (a.get("data-cantidad-disponible") or "").strip(),
-            "monto": (a.get("data-monto") or "").strip(),
-            "fecha": (a.get("data-fecha") or "").strip(),
-        })
-    # Más saldo primero: es lo que se mira al elegir de dónde sacar los fondos.
-    ventas.sort(key=_venta_saldo, reverse=True)
-    return ventas
+def _venta_de_campana(c):
+    vend = c.get("vendedor") or {}
+    fecha = _dt_ar(c.get("fecha"))
+    return {
+        "idventa": str(c.get("venta_id") or "").strip(),
+        "idvendedor": str(vend.get("id") or "").strip(),
+        "nombre": (c.get("nombre") or "").strip(),
+        "correo": "",
+        "vendedor": " ".join(x for x in (vend.get("nombre"), vend.get("apellido")) if x),
+        "estado": (c.get("estado_venta") or "").strip(),
+        "disponible": "" if c.get("disponible") is None else str(c.get("disponible")),
+        "monto": "" if c.get("monto") is None else str(c.get("monto")),
+        # En hora AR y con el formato de antes: el front corta los primeros 10
+        # caracteres para mostrar el día, y _ultima_campana compara como texto.
+        "fecha": fecha.strftime("%Y-%m-%d %H:%M:%S") if fecha else "",
+    }
+
+
+def _campanas_crm(account_id, antiguas):
+    ventas, vistos, pagina = [], set(), 1
+    while True:
+        params = {"per_page": _CAMPANAS_POR_PAGINA, "page": pagina, "dir": "desc"}
+        if antiguas:
+            params["antiguas"] = 1
+        d = _api("GET", "/trafico/campanas", account_id=account_id, params=params,
+                 timeout=60) or {}
+        for c in d.get("data") or []:
+            v = _venta_de_campana(c)
+            if v["idventa"] and v["idventa"] not in vistos:
+                vistos.add(v["idventa"])
+                ventas.append(v)
+        ultima = int((d.get("meta") or {}).get("last_page") or 1)
+        if pagina >= ultima or pagina >= _CAMPANAS_MAX_PAGINAS:
+            return ventas
+        pagina += 1
 
 
 def _venta_saldo(v):
@@ -2925,10 +2687,15 @@ def _venta_saldo(v):
 
 # A qué perfil de IG pertenece cada campaña. El nombre del CRM no sirve para
 # agrupar ("Peter J Fouernier" / "Peter Fournier" / "Peter Fouernier" son la misma
-# persona), pero editarv.php trae el cliente_url, que es el perfil real. Una
+# persona), pero la venta trae el cliente_url, que es el perfil real. Una
 # campaña no cambia de perfil, así que se cachea sin vencimiento.
 _VENTA_IG_CACHE = {}
 _IG_URL_RE = re.compile(r"instagram\.com/+([^/?#\s]+)", re.I)
+
+
+def _ig_de_url(url):
+    m = _IG_URL_RE.search(url or "")
+    return m.group(1).strip().lower() if m else ""
 
 
 def _venta_ig_username(account_id, idventa):
@@ -2937,63 +2704,78 @@ def _venta_ig_username(account_id, idventa):
         return _VENTA_IG_CACHE[key]
     ig = ""
     try:
-        resp = _growi_request(
-            "GET", f"/paginas/editarv.php?idv={idventa}", account_id=account_id, timeout=20,
-            headers={
-                "referer": f"{_crm_base(account_id)}/paginas/ventas.php",
-                "x-requested-with": "XMLHttpRequest",
-            },
-        )
-        if resp.status_code == 200:
-            m = _IG_URL_RE.search((resp.json() or {}).get("cliente_url") or "")
-            if m:
-                ig = m.group(1).strip().lower()
+        d = (_api("GET", f"/ventas/{int(idventa)}", account_id=account_id, timeout=20)
+             or {}).get("data") or {}
+        ig = _ig_de_url(d.get("cliente_url"))
     except Exception as e:
         print(f"[ventas] no pude resolver el perfil de la campaña {idventa}: {e!r}", flush=True)
     _VENTA_IG_CACHE[key] = ig
     return ig
 
 
+def _precargar_ig_de_ventas(account_id, pendientes):
+    """Llena el caché de perfiles leyendo el listado de ventas de a 100, en vez
+    de pedir una por una: son ~3 pedidos contra ~270. Corta apenas tiene todas
+    las que faltan.
+
+    Devuelve True si leyó el listado ENTERO. Ahí, las que siguen faltando no
+    las va a encontrar tampoco GET /ventas/{id}: son campañas viejas que la API
+    nueva no expone (dan 404), y pedirlas de a una eran ~80 pedidos al pedo."""
+    faltan = set(pendientes)
+    pagina = 1
+    while faltan and pagina <= 10:
+        try:
+            d = _api("GET", "/ventas", account_id=account_id, timeout=60,
+                     params={"per_page": 100, "page": pagina}) or {}
+        except Exception as e:
+            print(f"[ventas] no pude leer el listado de ventas ({e!r}); sigo de a una",
+                  flush=True)
+            return False
+        for v in d.get("data") or []:
+            vid = str(v.get("id") or "")
+            if vid:
+                _VENTA_IG_CACHE[(account_id, vid)] = _ig_de_url(v.get("cliente_url"))
+                faltan.discard(vid)
+        meta = d.get("meta") or d
+        if pagina >= int(meta.get("last_page") or 1):
+            return True
+        pagina += 1
+    return not faltan
+
+
 def _agregar_ig_a_ventas(account_id, ventas):
-    """Completa el @usuario de cada campaña. En paralelo porque son 20-120
-    pedidos y en serie la pantalla tardaba demasiado en abrir."""
+    """Completa el @usuario de cada campaña: primero en bloque desde el listado
+    de ventas, y las que no aparezcan ahí, de a una y en paralelo."""
     from concurrent.futures import ThreadPoolExecutor
-    pendientes = [v for v in ventas if (account_id, v["idventa"]) not in _VENTA_IG_CACHE]
+    pendientes = [v["idventa"] for v in ventas if (account_id, v["idventa"]) not in _VENTA_IG_CACHE]
+    if len(pendientes) > 5:
+        completo = _precargar_ig_de_ventas(account_id, pendientes)
+        pendientes = [i for i in pendientes if (account_id, i) not in _VENTA_IG_CACHE]
+        if completo:
+            for i in pendientes:
+                _VENTA_IG_CACHE[(account_id, i)] = ""
+            pendientes = []
     if pendientes:
         with ThreadPoolExecutor(max_workers=5) as pool:
-            list(pool.map(lambda v: _venta_ig_username(account_id, v["idventa"]), pendientes))
+            list(pool.map(lambda i: _venta_ig_username(account_id, i), pendientes))
     for v in ventas:
         v["ig_username"] = _VENTA_IG_CACHE.get((account_id, v["idventa"]), "")
     return ventas
 
 
-# Listado de campañas por cuenta. TTL corto: el saldo cambia con cada envío, pero
-# pedirlo en cada request costaría los ~120 pedidos de resolución de perfil.
+# Listado de campañas por cuenta. TTL corto: el saldo cambia con cada envío.
 _VENTAS_CACHE = {}
 _VENTAS_TTL = 300
 
 
 def _traer_ventas(account_id, usar_cache=True):
-    import time
     entry = _VENTAS_CACHE.get(account_id)
     if usar_cache and entry and (time.time() - entry[0]) < _VENTAS_TTL:
         return entry[1]
 
-    def _post(antiguas):
-        resp = _growi_request(
-            "POST", "/paginas/traer_campanas.php", account_id=account_id, timeout=60,
-            data={"antiguas": antiguas},
-            headers={
-                "referer": f"{_crm_base(account_id)}/paginas/trafico.php",
-                "x-requested-with": "XMLHttpRequest",
-            },
-        )
-        resp.raise_for_status()
-        return _parse_ventas(resp.text)
-
-    activas = _post("0")
+    activas = _campanas_crm(account_id, antiguas=False)
     ids_activas = {v["idventa"] for v in activas}
-    por_id = {v["idventa"]: v for v in _post("1")}
+    por_id = {v["idventa"]: v for v in _campanas_crm(account_id, antiguas=True)}
     for v in activas:
         por_id.setdefault(v["idventa"], v)
     ventas = list(por_id.values())
@@ -3159,7 +2941,7 @@ def ventas_crm():
             ventas = [v for v in ventas if v["ig_username"] == ig]
         return jsonify({"ventas": ventas})
     except Exception as e:
-        print(f"[ventas] error leyendo traer_campanas.php: {e!r}", flush=True)
+        print(f"[ventas] error leyendo /trafico/campanas: {e!r}", flush=True)
         return jsonify({"error": _mensaje_amigable(e), "ventas": []}), 502
 
 

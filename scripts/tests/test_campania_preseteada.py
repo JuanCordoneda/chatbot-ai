@@ -33,6 +33,7 @@ _rq.Session.request = _prohibido
 _rq.request = _prohibido
 
 import app as web                                                   # noqa: E402
+import crm_v2                                                       # noqa: E402
 
 FALLOS = []
 
@@ -64,11 +65,10 @@ RESPUESTA_CRM = {"success": True, "insertadas": 1, "messages": ["ok"],
 
 
 def crm_fake(method, path, account_id=None, **kw):
-    if "server_time_ar" in path:
-        return FakeResp({"ymdhmAR": "2026-08-10 11:00"})
-    if "obtenercostotrafico" in path:
-        return FakeResp({"costoTrafico": 0.715})
-    if "enviar_trafico" in path:
+    r = crm_v2.consulta(path, kw, costo=crm_v2.costo_fijo(0.715))
+    if r is not None:
+        return r
+    if crm_v2.es_envio(path):
         ENVIADO.append(kw.get("json"))
         return FakeResp(dict(RESPUESTA_CRM))
     raise AssertionError(path)
@@ -144,14 +144,14 @@ print("\n=== 1. El vendedor cambia la campaña: queda preseteada ===")
 repo.ficha["crm_idventa"] = "8811"          # la asignada, sin saldo
 r = mandar(idventa="9922")                  # elige la nueva a mano
 check("responde 200", r.status_code == 200, f"status {r.status_code}")
-check("salió con la 9922", ENVIADO and ENVIADO[0]["idventa"] == "9922",
+check("salió con la 9922", ENVIADO and ENVIADO[0]["venta_id"] == 9922,
       json.dumps(ENVIADO[:1])[:200])
 check("quedó guardada en la ficha", repo.ficha["crm_idventa"] == "9922",
       f"ficha {repo.ficha['crm_idventa']!r}")
 
 print("\n=== 2. Segundo envío: ya sale solo con la nueva ===")
 r = mandar()                                # sin elegir nada
-check("salió con la 9922", ENVIADO and ENVIADO[0]["idventa"] == "9922",
+check("salió con la 9922", ENVIADO and ENVIADO[0]["venta_id"] == 9922,
       json.dumps(ENVIADO[:1])[:200])
 check("no reescribe (es la misma)", not repo.guardadas, f"{repo.guardadas}")
 
@@ -169,7 +169,7 @@ print("\n=== 4. Campaña asignada que ya no existe: se repisa con la que entró 
 repo.ficha["crm_idventa"] = "7000"          # no está en el listado del CRM
 r = mandar()
 check("responde 200", r.status_code == 200, f"status {r.status_code}")
-check("salió con la última del perfil", ENVIADO and ENVIADO[0]["idventa"] == "9922",
+check("salió con la última del perfil", ENVIADO and ENVIADO[0]["venta_id"] == 9922,
       json.dumps(ENVIADO[:1])[:200])
 check("la ficha ya no apunta a la muerta", repo.ficha["crm_idventa"] == "9922",
       f"ficha {repo.ficha['crm_idventa']!r}")
