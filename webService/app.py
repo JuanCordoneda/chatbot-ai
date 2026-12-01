@@ -425,6 +425,34 @@ def _credencial_de_sesion(account_id):
     return _reponer_credencial(account_id)
 
 
+# El agente automático (ver la sección "Agente automático") opera sin el
+# vendedor delante, con la contraseña que la cuenta dejó guardada al prenderlo.
+# Solo la usa el código que corre DENTRO de `_como_agente(account_id)`: el resto
+# del panel sigue sin tocar contraseñas guardadas, así que una cuenta con el
+# agente prendido no queda "logueada para siempre" en el navegador.
+import contextvars
+_agente_cuenta = contextvars.ContextVar("agente_cuenta", default=None)
+
+
+@contextmanager
+def _como_agente(account_id):
+    marca = _agente_cuenta.set(account_id)
+    try:
+        yield
+    finally:
+        _agente_cuenta.reset(marca)
+
+
+def _credencial_del_agente(account_id):
+    if account_id is None or _agente_cuenta.get() != account_id or _repo is None:
+        return ""
+    try:
+        return _repo.password_del_agente(account_id)
+    except Exception as e:
+        print(f"[agente] no pude leer la contraseña guardada: {e!r}", flush=True)
+        return ""
+
+
 def _olvidar_credencial():
     """Borra la contraseña del vendedor que se está deslogueando: la de memoria
     y el respaldo cifrado de la cookie. Si quedara el blob, el logout no serviría
@@ -452,7 +480,8 @@ def _account_crm_cfg(account_id):
         try:
             cfg = _repo.get_account_crm_config(account_id)
             if cfg and cfg.get("crm_email"):
-                cfg["crm_password"] = _credencial_de_sesion(account_id)
+                cfg["crm_password"] = (_credencial_de_sesion(account_id)
+                                       or _credencial_del_agente(account_id))
                 cfg["crm_url"] = cfg.get("crm_url") or GROWI_CRM_URL
                 # El proxy es infra COMPARTIDA (la IP de salida estable).
                 # OJO: acá decía que el CRM tenía esa IP "en whitelist". Es
@@ -1062,14 +1091,17 @@ def _tipo_producto(nombre):
     return None
 
 
-def _log_uso(action, post_url=None, client_ig_username=None, qty=None, product_type=None):
-    """Registra una acción del vendedor logueado. Silencioso ante cualquier error."""
+def _log_uso(action, post_url=None, client_ig_username=None, qty=None, product_type=None,
+             account_id=None):
+    """Registra una acción del vendedor logueado (o de la cuenta que se pasa, para
+    el agente automático, que no tiene sesión). Silencioso ante cualquier error."""
     if _repo is None:
         return
     try:
+        en_request = has_request_context()
         _repo.log_usage(
-            account_id=session.get("account_id"),
-            user_id=session.get("user_id"),
+            account_id=account_id or (session.get("account_id") if en_request else None),
+            user_id=session.get("user_id") if en_request and not account_id else None,
             action=action,
             client_ig_username=client_ig_username,
             post_url=post_url,
@@ -1089,7 +1121,10 @@ def _invalidar_sesiones_viejas():
 
 
 # Rutas que se sirven aunque no haya sesión (o justamente para recuperarla).
-_SIN_SESION_CRM = {"login", "logout", "static", "ayuda_page", "ayuda_ordenes_page"}
+# El link de aprobación del agente se abre desde Telegram: el token es el
+# permiso, y funciona aunque la sesión del navegador esté a medias.
+_SIN_SESION_CRM = {"login", "logout", "static", "ayuda_page", "ayuda_ordenes_page",
+                   "agente_post_page"}
 
 
 def _sesion_crm_perdida():
@@ -1263,6 +1298,7 @@ def login():
                 # Growi, y muere con el logout o el vencimiento de la sesión.
                 if user["account_id"]:
                     session["cred_key"] = _guardar_credencial(user["account_id"], password)
+                    _refrescar_password_agente(user["account_id"], password)
                 else:
                     # El admin no tiene cuenta: que no le quede colgada la clave
                     # de la sesión anterior (ahora que el login ya no hace clear).
@@ -2386,7 +2422,8 @@ def _mensaje_de_error_de_envio(e):
             "administrador.")
 
 
-def _registrar_uso_de_ordenes(accion, ordenes, crm, *, post_url=None, cliente_ig=None):
+def _registrar_uso_de_ordenes(accion, ordenes, crm, *, post_url=None, cliente_ig=None,
+                              account_id=None):
     """Registra el consumo de una tanda YA ENVIADA.
 
     Solo si el CRM la aceptó: `used_quantities` no distingue envíos buenos de
@@ -2409,7 +2446,8 @@ def _registrar_uso_de_ordenes(accion, ordenes, crm, *, post_url=None, cliente_ig
         except (TypeError, ValueError):
             qty = None
         _log_uso(accion, post_url=post_url, client_ig_username=cliente_ig,
-                 qty=qty, product_type=_tipo_producto(o.get("prod") or ""))
+                 qty=qty, product_type=_tipo_producto(o.get("prod") or ""),
+                 account_id=account_id)
 
 
 @app.route("/api/enviar_trafico", methods=["POST"])
@@ -4096,6 +4134,557 @@ def _arrancar_cola():
 
 
 _arrancar_cola()
+
+
+# ══ Agente automático ══════════════════════════════════════════════════════════
+#
+# Hace solo lo que hace el vendedor con cada post de sus clientes: mira los
+# perfiles cada AGENTE_CADA_MIN minutos y, cuando aparece un post o reel nuevo,
+# lo genera (el mismo /procesar_post del openAIService), arma las órdenes con
+# las reglas del front (common/auto_ordenes.py) y le manda un link por Telegram
+# para que dé el OK. Si no contesta en `espera_min`, hace lo que diga su config
+# ("mandar" o "descartar").
+#
+# Sale por el MISMO camino de envío que el panel (_enviar_ordenes_crm), con la
+# contraseña que la cuenta dejó guardada al prender el agente (_como_agente).
+#
+# Apagado salvo AGENTE_AUTO=1: un docker local apuntando a una copia de la base
+# de prod no puede ponerse a mandar órdenes de verdad.
+
+from common import auto_ordenes as _auto
+
+AGENTE_AUTO = os.environ.get("AGENTE_AUTO", "0").strip() == "1"
+AGENTE_CADA_MIN = int(os.environ.get("AGENTE_CADA_MIN", "15"))
+# De qué hora a qué hora (AR) se miran los perfiles. Lo publicado de noche se
+# agarra en la primera vuelta de la mañana.
+AGENTE_DESDE_H = int(os.environ.get("AGENTE_DESDE_H", "8"))
+AGENTE_HASTA_H = int(os.environ.get("AGENTE_HASTA_H", "24"))
+# Un post más viejo que esto ya no se trabaja solo (ej: el agente estuvo caído
+# un día): se marca visto y listo.
+AGENTE_MAX_HORAS = int(os.environ.get("AGENTE_MAX_HORAS", "12"))
+# Cuánto se espera a que el openAIService termine de generar un post.
+AGENTE_GEN_TIMEOUT = int(os.environ.get("AGENTE_GEN_TIMEOUT", "420"))
+
+
+def _ahora_ar():
+    from datetime import datetime, timezone as _tz
+    return datetime.now(_tz(timedelta(hours=-3))).replace(tzinfo=None)
+
+
+def _utc_ahora():
+    from datetime import datetime, timezone as _tz
+    return datetime.now(_tz.utc)
+
+
+def _url_base_publica():
+    """La URL del panel para los links de Telegram. Railway expone el dominio
+    público en RAILWAY_PUBLIC_DOMAIN; AGENTE_URL_BASE lo pisa."""
+    base = os.environ.get("AGENTE_URL_BASE", "").strip().rstrip("/")
+    if base:
+        return base
+    dom = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    return f"https://{dom}" if dom else "http://localhost:8502"
+
+
+def _refrescar_password_agente(account_id, password):
+    """En cada login: si la cuenta tiene el agente prendido, la contraseña
+    guardada pasa a ser la que acaba de tipear (la cambió en Growi → el agente
+    no se queda con la vieja)."""
+    if _repo is None or not account_id or not password:
+        return
+    try:
+        ag = _repo.get_auto_agente(account_id)
+        if ag and ag["activo"]:
+            _repo.guardar_auto_agente(account_id, password=password)
+    except Exception as e:
+        print(f"[agente] no pude refrescar la contraseña guardada: {e!r}", flush=True)
+
+
+def _agente_avisar(account_id, texto):
+    from common import aviso
+    ag = _repo.get_auto_agente(account_id) if _repo is not None else None
+    chat = (ag or {}).get("tg_chat_id") or ""
+    if not chat:
+        texto = f"[agente · cuenta {account_id} sin Telegram vinculado]\n{texto}"
+    aviso.a_chat(chat, texto, etiqueta="agente")
+
+
+def _resumen_ordenes(ordenes):
+    """Texto corto de lo armado, para Telegram."""
+    lineas = []
+    for o in ordenes.get("comentarios") or []:
+        cuando = "ahora" if o.get("cuando") == "ahora" else o.get("fechaProgramada")
+        lineas.append(f"• {o['cantidad']} {o['productoNombre'].lower()} ({cuando})")
+    tot = {}
+    for o in ordenes.get("trafico") or []:
+        k = o.get("prod") or "?"
+        tot[k] = tot.get(k, 0) + int(o.get("cantidad") or 0)
+    for prod, cant in tot.items():
+        lineas.append(f"• {cant:,} {prod}".replace(",", "."))
+    return "\n".join(lineas) or "• (nada)"
+
+
+# ── Generación (openAIService) ──────────────────────────────────────────────
+
+def _agente_generar(url, account_id):
+    """Corre /procesar_post y espera a que termine. Devuelve el job o levanta."""
+    r = requests.post(f"{OPENAI_SERVICE_URL}/procesar_post",
+                      json={"url": url, "account_id": account_id}, timeout=60)
+    d = r.json() if r.content else {}
+    if r.status_code >= 400 or not d.get("job_id"):
+        raise RuntimeError(d.get("error") or f"openAIService respondió {r.status_code}")
+    job_id = d["job_id"]
+    limite = time.time() + AGENTE_GEN_TIMEOUT
+    while time.time() < limite:
+        time.sleep(5)
+        e = requests.get(f"{OPENAI_SERVICE_URL}/procesar_post/estado/{job_id}", timeout=30)
+        if e.status_code == 404:
+            raise RuntimeError("el openAIService perdió el job (¿se reinició?)")
+        job = e.json()
+        if job.get("done"):
+            if job.get("error"):
+                raise RuntimeError(job["error"])
+            return job
+    raise RuntimeError(f"la generación tardó más de {AGENTE_GEN_TIMEOUT // 60} min")
+
+
+# ── Armado ──────────────────────────────────────────────────────────────────
+
+def _agente_armar(post, job, ag):
+    """Arma las órdenes del post con la meta y los comentarios del job, las
+    cotiza y deja el post pendiente del OK."""
+    account_id = post["account_id"]
+    meta = job.get("meta") or {}
+    cliente_ig = (meta.get("owner_username") or post["client_ig_username"]).lower()
+    url = post["url"]
+    ahora = _ahora_ar()
+
+    ordenes = {"comentarios": [], "trafico": []}
+    if not meta.get("sin_comentarios"):
+        ordenes["comentarios"] = _auto.ordenes_de_comentarios(
+            job.get("comentarios") or [], meta.get("objetivos") or {},
+            meta.get("gender"), url, ahora)
+
+    with _como_agente(account_id):
+        catalogo = _catalogo(1, account_id, usar_cache=False)
+        usadas = {t: set(_repo.used_quantities(account_id, cliente_ig, t))
+                  for t in _auto.RANGE_KEYS}
+        ordenes["trafico"] = _auto.ordenes_de_rangos(
+            meta.get("ranges") or {}, catalogo, usadas, url, ahora,
+            bajon=meta.get("bajon"))
+        costo = 0.0
+        for o in ordenes["trafico"]:
+            try:
+                c = _cotizar(o["producto_id"], 1, o["cantidad"], account_id=account_id)
+                o["costo"] = float(c.get("costo") or 0)
+                costo += o["costo"]
+            except Exception as e:
+                print(f"[agente] no pude cotizar {o.get('prod')}: {e!r}", flush=True)
+        try:
+            fondos = resolver_venta(account_id, cliente_ig, refrescar=True)
+        except Exception as e:
+            fondos = {"idventa": "", "saldo": None, "detalle": f"no se pudo leer ({e})"}
+
+    if not ordenes["comentarios"] and not ordenes["trafico"]:
+        raise RuntimeError("la ficha del cliente no tiene cantidades de comentarios "
+                           "ni rangos de tráfico: no hay nada que mandar")
+
+    vence = _utc_ahora() + timedelta(minutes=ag["espera_min"])
+    supera_tope = False
+    if ag.get("tope_diario_usd") is not None:
+        gastado = _repo.gasto_auto_hoy(account_id)
+        supera_tope = gastado + costo > float(ag["tope_diario_usd"]) + 1e-6
+    # Pasado el tope (o si el vencimiento es "descartar") igual se deja plazo;
+    # lo que cambia es qué pasa al vencer: ver _agente_vencido.
+    token = secrets.token_urlsafe(24)
+    meta_chica = {k: meta.get(k) for k in ("owner_username", "caption", "is_video",
+                                           "objetivos", "bajon", "gender",
+                                           "cliente_asignado")}
+    meta_chica["caption"] = (meta_chica.get("caption") or "")[:600]
+    meta_chica["campana"] = {"idventa": fondos.get("idventa"), "saldo": fondos.get("saldo"),
+                             "detalle": fondos.get("detalle")}
+    meta_chica["supera_tope"] = supera_tope
+    _repo.actualizar_auto_post(
+        post["id"], desde=("generando",), estado="pendiente", token=token,
+        comentarios=job.get("comentarios") or [], meta=meta_chica, ordenes=ordenes,
+        costo=round(costo, 4), vence_at=vence, error="")
+
+    link = f"{_url_base_publica()}/agente/p/{token}"
+    if supera_tope:
+        al_vencer = "pasa el tope diario: NO sale solo, solo con tu OK"
+    elif ag["si_no_contesta"] == "mandar":
+        al_vencer = f"si no contestás en {ag['espera_min']} min, sale solo"
+    else:
+        al_vencer = f"si no contestás en {ag['espera_min']} min, se descarta"
+    saldo = fondos.get("saldo")
+    _agente_avisar(account_id, (
+        f"📸 @{cliente_ig} subió {'un reel' if post['es_video'] else 'un post'}\n{url}\n\n"
+        f"{_resumen_ordenes(ordenes)}\n"
+        f"Costo tráfico: ${costo:.2f}"
+        + (f" · campaña #{fondos.get('idventa')} (saldo ${float(saldo):.2f})"
+           if saldo is not None else "")
+        + f"\n\n👉 Revisar y mandar: {link}\n({al_vencer})"))
+
+
+def _agente_procesar_post(post, cliente, ag):
+    try:
+        if cliente.get("keyword_mode"):
+            raise RuntimeError("el cliente trabaja con palabra clave: este post "
+                               "va a mano")
+        job = _agente_generar(post["url"], post["account_id"])
+        _agente_armar(post, job, ag)
+    except Exception as e:
+        print(f"[agente] post {post['shortcode']} de @{cliente['ig_username']}: {e!r}",
+              flush=True)
+        _repo.actualizar_auto_post(post["id"], desde=("generando",), estado="error",
+                                   error=str(e))
+        _agente_avisar(post["account_id"],
+                       f"⚠️ @{cliente['ig_username']} subió {post['url']} y no lo "
+                       f"pude armar: {e}\nCargalo a mano desde el panel.")
+
+
+# ── Revisión de perfiles ────────────────────────────────────────────────────
+
+def _agente_ultimos_posts(username):
+    from common.interno import token as _token_interno
+    r = requests.get(f"{OPENAI_SERVICE_URL}/interno/ig/ultimos_posts",
+                     params={"username": username},
+                     headers={"X-Interno": _token_interno()}, timeout=60)
+    d = r.json() if r.content else {}
+    if "posts" not in d:
+        raise RuntimeError(d.get("error") or f"HTTP {r.status_code}")
+    return d["posts"]
+
+
+_agente_ciego_avisado = {}
+
+
+def _agente_revisar_cuenta(ag):
+    import random as _random
+    from datetime import datetime, timezone as _tz
+    account_id = ag["account_id"]
+    activado = datetime.fromisoformat(ag["activado_at"]) if ag.get("activado_at") else _utc_ahora()
+    if activado.tzinfo is None:
+        activado = activado.replace(tzinfo=_tz.utc)
+    viejo = _utc_ahora() - timedelta(hours=AGENTE_MAX_HORAS)
+    clientes = [c for c in _repo.list_clients(account_id) if c.get("status") == "active"]
+    errores = []
+    for c in clientes:
+        ig = c["ig_username"]
+        try:
+            posts = _agente_ultimos_posts(ig)
+        except Exception as e:
+            errores.append(f"@{ig}: {e}")
+            continue
+        finally:
+            # Espaciado entre perfiles: 20 pedidos seguidos a Instagram desde
+            # la misma cuenta son lo que dispara un checkpoint.
+            time.sleep(_random.uniform(3, 8))
+        ya = _repo.shortcodes_vistos(account_id, [p["shortcode"] for p in posts])
+        for p in sorted(posts, key=lambda x: x.get("taken_at") or 0):
+            if p["shortcode"] in ya:
+                continue
+            tomado = (datetime.fromtimestamp(p["taken_at"], _tz.utc)
+                      if p.get("taken_at") else None)
+            nuevo = tomado is not None and tomado >= activado and tomado >= viejo
+            fila = _repo.crear_auto_post(account_id, ig, p["shortcode"], p["url"],
+                                         taken_at=tomado, es_video=p.get("es_video"),
+                                         estado="generando" if nuevo else "visto")
+            if fila is None or not nuevo:
+                continue
+            print(f"[agente] post nuevo de @{ig}: {p['url']}", flush=True)
+            _agente_procesar_post(fila, c, ag)
+    _repo.guardar_auto_agente(account_id, ultimo_error="\n".join(errores))
+    if clientes and len(errores) == len(clientes):
+        # Ningún perfil se pudo leer: es la sesión de Instagram del server, no
+        # los clientes. Se avisa al admin una vez por hora, no en cada vuelta.
+        if time.time() - _agente_ciego_avisado.get(account_id, 0) > 3600:
+            _agente_ciego_avisado[account_id] = time.time()
+            from common import aviso
+            aviso.enviar(f"El agente de la cuenta {account_id} no pudo leer ningún "
+                         f"perfil de Instagram ({errores[0]}). Revisá las sesiones "
+                         "en /admin → Instagram.", etiqueta="agente")
+    if errores:
+        print(f"[agente] cuenta {account_id}: {len(errores)} perfil(es) sin leer: "
+              f"{errores[:3]}", flush=True)
+
+
+# ── Envío ───────────────────────────────────────────────────────────────────
+
+def _agente_enviar(post, decidido_por):
+    """Manda lo armado. Comentarios y tráfico van por separado, como en el
+    panel, y cada parte que ya entró no se vuelve a mandar en un reintento."""
+    account_id = post["account_id"]
+    if not _repo.actualizar_auto_post(post["id"], desde=("pendiente", "error"),
+                                      estado="enviando", decidido_por=decidido_por,
+                                      enviado_at=_utc_ahora()):
+        return None   # otro (el OK o el vencimiento) ya lo tomó
+    ordenes = post.get("ordenes") or {}
+    previo = post.get("resultado") or {}
+    cliente_ig = ((post.get("meta") or {}).get("owner_username")
+                  or post["client_ig_username"])
+    resultado, quizas_entro = dict(previo), False
+
+    partes = [("comentarios", [_ordenes.normalizar_orden(o, 0, [])
+                               for o in ordenes.get("comentarios") or []]),
+              ("trafico", ordenes.get("trafico") or [])]
+    with _como_agente(account_id):
+        for nombre, lista in partes:
+            if not lista or (previo.get(nombre) or {}).get("ok"):
+                continue
+            try:
+                crm, _, _ = _enviar_ordenes_crm(lista, post_url=post["url"],
+                                                cliente_ig=cliente_ig,
+                                                account_id=account_id, origen="agente")
+                ok = bool(crm.get("success")) and not crm.get("errors")
+                _registrar_uso_de_ordenes(f"agente_{nombre}", lista, crm,
+                                          post_url=post["url"], cliente_ig=cliente_ig,
+                                          account_id=account_id)
+                resultado[nombre] = {
+                    "ok": ok,
+                    "detalle": _ordenes.resumen_envio(crm) if ok
+                    else " | ".join(crm.get("errors") or ["el CRM no la aceptó"])}
+            except Exception as e:
+                print(f"[agente] envío de {nombre} del post {post['id']}: {e!r}", flush=True)
+                if _envio_pudo_haber_entrado(e) and _es_error_de_red(e):
+                    quizas_entro = True
+                resultado[nombre] = {"ok": False, "detalle": _mensaje_de_error_de_envio(e)}
+
+    todo_ok = all((resultado.get(n) or {}).get("ok") for n, l in partes if l)
+    estado = "enviado" if todo_ok else ("revisar" if quizas_entro else "error")
+    error = "" if todo_ok else " · ".join(
+        f"{n}: {r['detalle']}" for n, r in resultado.items() if not r.get("ok"))
+    _repo.actualizar_auto_post(post["id"], estado=estado, resultado=resultado,
+                               error=error)
+    link = f"{_url_base_publica()}/agente/p/{post['token']}"
+    if todo_ok:
+        texto = (f"✅ Mandado ({'por vos' if decidido_por == 'vendedor' else 'solo, sin respuesta'}): "
+                 f"@{cliente_ig} {post['url']}\n"
+                 + "\n".join(f"{n}: {r['detalle']}" for n, r in resultado.items()))
+    elif estado == "revisar":
+        texto = (f"❓ Se cortó mandando @{cliente_ig} {post['url']}: revisá en Growi si "
+                 f"entró ANTES de volver a mandarlo.\n{error}\n{link}")
+    else:
+        texto = (f"❌ No entró @{cliente_ig} {post['url']}\n{error}\n"
+                 f"Podés reintentar desde {link}")
+    _agente_avisar(account_id, texto)
+    return {"estado": estado, "resultado": resultado, "error": error}
+
+
+def _agente_vencido(post):
+    ag = _repo.get_auto_agente(post["account_id"]) or {}
+    supera = (post.get("meta") or {}).get("supera_tope")
+    if ag.get("activo") and ag.get("si_no_contesta") == "mandar" and not supera:
+        _agente_enviar(post, "vencido")
+        return
+    if supera:
+        # Pasado el tope no sale solo, pero tampoco se tira: queda esperando
+        # el OK sin plazo.
+        _repo.actualizar_auto_post(post["id"], desde=("pendiente",), vence_at=None)
+        return
+    motivo = "agente apagado" if not ag.get("activo") else "vencido"
+    if _repo.actualizar_auto_post(post["id"], desde=("pendiente",), estado="descartado",
+                                  decidido_por=motivo):
+        _agente_avisar(post["account_id"],
+                       f"🗑 Descartado sin respuesta: {post['url']}")
+
+
+# ── Vinculación de Telegram ─────────────────────────────────────────────────
+
+_tg_offset = {"n": None}
+_tg_bot = {"user": None}
+
+
+def _tg_bot_user():
+    if not _tg_bot["user"]:
+        from common import aviso
+        me = aviso.telegram_api("getMe") or {}
+        _tg_bot["user"] = me.get("username") or None
+    return _tg_bot["user"] or ""
+
+
+def _hay_bot_telegram():
+    from common import aviso
+    return bool(aviso.TELEGRAM_TOKEN)
+
+
+def _agente_vincular_telegram():
+    """Busca los /start <código> que mandaron los vendedores al bot de avisos.
+    Solo pregunta mientras haya algún código sin usar."""
+    from common import aviso
+    esperando = {a["tg_codigo"]: a["account_id"]
+                 for a in _repo.auto_agentes_esperando_telegram() if a["tg_codigo"]}
+    if not esperando:
+        return
+    params = {"timeout": 0, "allowed_updates": ["message"]}
+    if _tg_offset["n"] is not None:
+        params["offset"] = _tg_offset["n"]
+    for u in aviso.telegram_api("getUpdates", **params) or []:
+        _tg_offset["n"] = u["update_id"] + 1
+        msg = u.get("message") or {}
+        texto = (msg.get("text") or "").strip()
+        if not texto.startswith("/start "):
+            continue
+        codigo = texto.split(" ", 1)[1].strip()
+        acc = esperando.get(codigo)
+        if acc is None:
+            continue
+        chat = (msg.get("chat") or {}).get("id")
+        _repo.guardar_auto_agente(acc, tg_chat_id=str(chat), tg_codigo=None)
+        aviso.a_chat(str(chat), "✅ Listo: acá te van a llegar los posts nuevos de "
+                                "tus clientes para que des el OK.", etiqueta="agente")
+        print(f"[agente] cuenta {acc}: Telegram vinculado (chat {chat})", flush=True)
+
+
+# ── Hilos ───────────────────────────────────────────────────────────────────
+
+def _agente_en_horario():
+    h = _ahora_ar().hour
+    return AGENTE_DESDE_H <= h < AGENTE_HASTA_H
+
+
+def _agente_vigia():
+    """Revisa los perfiles. Generar un post tarda ~1-2 min, así que va en su
+    propio hilo y no demora los vencimientos."""
+    time.sleep(20)
+    while True:
+        try:
+            if _agente_en_horario():
+                for ag in _repo.auto_agentes_activos():
+                    if _repo.reclamar_ciclo_agente(ag["account_id"], AGENTE_CADA_MIN):
+                        _agente_revisar_cuenta(ag)
+        except Exception as e:
+            print(f"[agente] vuelta del vigía falló: {e!r}", flush=True)
+        time.sleep(60)
+
+
+def _agente_plazos():
+    """Vencimientos de los OK, vinculación de Telegram y rescate de colgados."""
+    time.sleep(10)
+    while True:
+        try:
+            _agente_vincular_telegram()
+            for p in _repo.auto_posts_vencidos():
+                _agente_vencido(p)
+            n = _repo.rescatar_auto_posts_colgados(minutos=AGENTE_GEN_TIMEOUT // 60 + 10)
+            if n:
+                print(f"[agente] {n} post(s) colgados rescatados", flush=True)
+        except Exception as e:
+            print(f"[agente] vuelta de plazos falló: {e!r}", flush=True)
+        time.sleep(30)
+
+
+def _arrancar_agente():
+    # `flask run --reload` (así corre en prod) importa la app DOS veces: en el
+    # proceso que vigila los archivos y en el que sirve (WERKZEUG_RUN_MAIN=true).
+    # Los hilos van solo en el que sirve; si no, habría dos vigías pegándole a
+    # Instagram (el candado de la base evita duplicar órdenes, no requests).
+    import sys as _sys
+    vigila_archivos = "--reload" in _sys.argv and os.environ.get("WERKZEUG_RUN_MAIN") != "true"
+    if vigila_archivos or _repo is None:
+        return
+    if not AGENTE_AUTO:
+        print("[agente] apagado (AGENTE_AUTO != 1)", flush=True)
+        return
+    threading.Thread(target=_agente_vigia, daemon=True, name="agente-vigia").start()
+    threading.Thread(target=_agente_plazos, daemon=True, name="agente-plazos").start()
+    print(f"[agente] prendido: cada {AGENTE_CADA_MIN} min, de {AGENTE_DESDE_H} a "
+          f"{AGENTE_HASTA_H} h", flush=True)
+
+
+# ── Rutas ───────────────────────────────────────────────────────────────────
+
+@app.route("/agente")
+@require_login
+def agente_page():
+    account_id = session.get("account_id")
+    if not account_id or _repo is None:
+        return redirect(url_for("index"))
+    ag = _repo.get_auto_agente(account_id) or {}
+    bot = _tg_bot_user() if ag.get("tg_codigo") else ""
+    return render_template(
+        "agente.html", username=session.get("username", ""), ag=ag,
+        posts=_repo.list_auto_posts(account_id), prendido_server=AGENTE_AUTO,
+        cada_min=AGENTE_CADA_MIN, desde_h=AGENTE_DESDE_H, hasta_h=AGENTE_HASTA_H,
+        hay_bot=_hay_bot_telegram(),
+        tg_link=f"https://t.me/{bot}?start={ag['tg_codigo']}" if bot else "",
+        clientes=[c for c in _repo.list_clients(account_id) if c.get("status") == "active"],
+    )
+
+
+@app.route("/api/agente", methods=["POST"])
+@require_login
+def agente_guardar():
+    account_id = session.get("account_id")
+    if not account_id or _repo is None:
+        return jsonify({"error": "Solo para cuentas de vendedor."}), 400
+    d = request.get_json(silent=True) or {}
+    campos = {k: d.get(k) for k in ("espera_min", "si_no_contesta") if d.get(k) is not None}
+    if "tope_diario_usd" in d:
+        campos["tope_diario_usd"] = d.get("tope_diario_usd")
+    if d.get("activo") is True:
+        password = _credencial_de_sesion(account_id)
+        if not password:
+            return _respuesta_relogin("Para prender el agente volvé a iniciar sesión: "
+                                      "necesita tu contraseña de Growi.")
+        campos.update(activo=True, password=password)
+    elif d.get("activo") is False:
+        campos["activo"] = False
+    if d.get("vincular_telegram"):
+        campos["tg_codigo"] = secrets.token_hex(8)
+    if d.get("desvincular_telegram"):
+        campos.update(tg_chat_id=None, tg_codigo=None)
+    try:
+        ag = _repo.guardar_auto_agente(account_id, **campos)
+    except (ValueError, TypeError) as e:
+        return jsonify({"error": f"Dato inválido: {e}"}), 400
+    bot = _tg_bot_user() if ag.get("tg_codigo") else ""
+    return jsonify({"ok": True, "agente": ag,
+                    "tg_link": f"https://t.me/{bot}?start={ag['tg_codigo']}" if bot else ""})
+
+
+def _post_por_token(token):
+    if _repo is None or not token or len(token) > 64:
+        return None
+    return _repo.get_auto_post(token=token)
+
+
+@app.route("/agente/p/<token>")
+def agente_post_page(token):
+    """La página del link de Telegram. Pública a propósito (se abre desde el
+    celu sin estar logueado): el token es el permiso, y solo sirve para mandar
+    o descartar ESTE post."""
+    post = _post_por_token(token)
+    if post is None:
+        return "Link inválido o vencido.", 404
+    return render_template("agente_post.html", post=post, token=token)
+
+
+@app.route("/agente/p/<token>/mandar", methods=["POST"])
+def agente_post_mandar(token):
+    post = _post_por_token(token)
+    if post is None:
+        return jsonify({"error": "Link inválido."}), 404
+    if post["estado"] not in ("pendiente", "error") or not post.get("ordenes"):
+        return jsonify({"error": f"Este post ya está {post['estado']}."}), 409
+    r = _agente_enviar(post, "vendedor")
+    if r is None:
+        return jsonify({"error": "Ya se estaba mandando."}), 409
+    return jsonify(r)
+
+
+@app.route("/agente/p/<token>/descartar", methods=["POST"])
+def agente_post_descartar(token):
+    post = _post_por_token(token)
+    if post is None:
+        return jsonify({"error": "Link inválido."}), 404
+    if not _repo.actualizar_auto_post(post["id"], desde=("pendiente", "error"),
+                                      estado="descartado", decidido_por="vendedor"):
+        return jsonify({"error": f"Este post ya está {post['estado']}."}), 409
+    return jsonify({"estado": "descartado"})
+
+
+_arrancar_agente()
 
 
 if __name__ == "__main__":

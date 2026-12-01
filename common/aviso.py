@@ -67,11 +67,11 @@ def hay_canal() -> bool:
     return hay_whatsapp() or hay_telegram()
 
 
-def _por_telegram(texto: str, etiqueta: str) -> bool:
+def _por_telegram(texto: str, etiqueta: str, chat: str = "") -> bool:
     try:
         r = requests.post(
             f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-            json={"chat_id": TELEGRAM_CHAT, "text": texto,
+            json={"chat_id": chat or TELEGRAM_CHAT, "text": texto,
                   "disable_web_page_preview": True},
             timeout=15,
         )
@@ -140,3 +140,32 @@ def enviar(texto: str, etiqueta: str = "aviso") -> bool:
     if hay_whatsapp():
         salio = _por_whatsapp(texto, etiqueta) or salio
     return salio
+
+
+def a_chat(chat_id: str, texto: str, etiqueta: str = "aviso") -> bool:
+    """Manda por el bot de avisos a un chat que no es el del admin (ej: el del
+    vendedor que prendió el agente automático). Sin chat o sin bot cae al canal
+    de siempre, así el mensaje lo ve alguien."""
+    chat_id = str(chat_id or "").strip()
+    if chat_id and TELEGRAM_TOKEN:
+        print(f"[{etiqueta}] a {chat_id}: {texto[:200]}", flush=True)
+        if _por_telegram(texto, etiqueta, chat=chat_id):
+            return True
+    return enviar(texto, etiqueta)
+
+
+def telegram_api(metodo: str, **params):
+    """Llamada cruda a la API del bot. Devuelve el `result` o None."""
+    if not TELEGRAM_TOKEN:
+        return None
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{metodo}",
+                          json=params, timeout=20)
+        d = r.json()
+        if not d.get("ok"):
+            print(f"[telegram] {metodo}: {d.get('description')}", flush=True)
+            return None
+        return d.get("result")
+    except Exception as e:
+        print(f"[telegram] {metodo} falló: {e!r}", flush=True)
+        return None

@@ -771,6 +771,91 @@ def _avisar_monitor(ok: bool, detalle: str, origen: str, rotacion: str = "") -> 
         pass
 
 
+def _ultimos_con(username: str, cookies: dict) -> dict:
+    """Los últimos posts de un perfil con UNA sesión: {"posts": [...]} o
+    {"_error", "_error_kind"?}. Es el feed que carga la web al abrir el perfil
+    (/api/v1/feed/user/<usuario>/username/), con los mismos headers que el
+    fetch de un post."""
+    r = _ig_get(
+        f"https://www.instagram.com/api/v1/feed/user/{username}/username/?count=12",
+        cookies=cookies,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
+            "x-ig-app-id": "936619743392459",
+            "x-asbd-id": "359341",
+            "x-csrftoken": cookies.get("csrftoken", ""),
+            "Referer": f"https://www.instagram.com/{username}/",
+        },
+        timeout=15,
+        allow_redirects=False,
+    )
+    if r.status_code in (301, 302, 303, 307, 308, 401, 403):
+        return {"_error": f"Instagram rechazó la sesión ({r.status_code})",
+                "_error_kind": "sesion_muerta"}
+    if r.status_code == 404:
+        return {"_error": f"@{username} no existe o cambió de usuario",
+                "_error_kind": "no_existe"}
+    if r.status_code != 200:
+        return {"_error": f"Instagram respondió {r.status_code}"}
+    try:
+        payload = r.json()
+    except ValueError:
+        return {"_error": "Instagram no devolvió JSON (sesión vencida)",
+                "_error_kind": "sesion_muerta"}
+    if payload.get("message") in ("checkpoint_required", "login_required"):
+        return {"_error": payload["message"], "_error_kind": "sesion_muerta"}
+
+    posts = []
+    for it in payload.get("items") or []:
+        code = it.get("code")
+        if not code:
+            continue
+        es_reel = it.get("product_type") == "clips" or it.get("media_type") == 2
+        posts.append({
+            "shortcode": code,
+            "url": f"https://www.instagram.com/{'reel' if es_reel else 'p'}/{code}/",
+            "taken_at": it.get("taken_at"),
+            "es_video": bool(es_reel),
+            "owner": ((it.get("user") or {}).get("username") or "").lower(),
+            # Los fijados aparecen primero aunque sean viejos; con taken_at
+            # alcanza para ignorarlos, pero queda a la vista en el log.
+            "fijado": bool(it.get("timeline_pinned_user_ids")),
+        })
+    return {"posts": posts}
+
+
+def ultimos_posts(username: str) -> dict:
+    """Los últimos ~12 posts y reels de un perfil, para el agente automático.
+
+    Rota de sesión igual que el fetch de un post: si Instagram rechaza una, la
+    marca caída y prueba la siguiente. Devuelve {"posts": [...]} o {"error"}.
+    """
+    username = (username or "").strip().lstrip("@").lower()
+    if not username:
+        return {"error": "falta el usuario"}
+    candidatos = _sesiones_disponibles()
+    if not candidatos:
+        return {"error": "no hay sesión de Instagram configurada en el server"}
+    ultimo = {}
+    for cand in candidatos:
+        try:
+            r = _ultimos_con(username, cand["cookies"])
+        except Exception as e:
+            r = {"_error": f"error de red: {e!r}"}
+        if "posts" in r:
+            _marcar_fila(cand, ok=True, detalle="")
+            return r
+        ultimo = r
+        if r.get("_error_kind") == "sesion_muerta":
+            _marcar_fila(cand, ok=False, detalle=r.get("_error", ""))
+            continue
+        # Un 404 o un rate limit no son culpa de la cuenta: no se quema otra.
+        break
+    print(f"[ig_feed] @{username}: {ultimo.get('_error')}", flush=True)
+    return {"error": ultimo.get("_error") or "no se pudo leer el perfil",
+            "motivo": ultimo.get("_error_kind") or ""}
+
+
 def _media_id(shortcode: str) -> str:
     """El id numérico del post, calculado a partir del shortcode.
 

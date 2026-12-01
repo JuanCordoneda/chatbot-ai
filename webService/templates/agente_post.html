@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GROWI — Post de @{{ post.client_ig_username }}</title>
+  <meta name="robots" content="noindex" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css?v=1786864000" />
+  <link rel="icon" type="image/jpeg" href="/static/logo_mini.jpg" />
+  <style>
+    .ap-main { max-width: 680px; margin: 0 auto; padding: 20px 16px 120px; }
+    .ap-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; margin-bottom: 14px; }
+    .ap-card h2 { margin: 0 0 10px; font-size: 16px; }
+    .ap-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .ap-head a { color: var(--yellow); word-break: break-all; }
+    .ap-estado { font-size: 12px; font-weight: 800; text-transform: uppercase; padding: 4px 10px; border-radius: 99px; background: rgba(255,255,255,.08); }
+    .ap-estado--pendiente { background: var(--yellow-lo); color: var(--yellow); }
+    .ap-estado--enviado { background: rgba(60,200,110,.18); color: #3cc86e; }
+    .ap-estado--error, .ap-estado--revisar { background: rgba(229,85,85,.15); color: #e55; }
+    .ap-caption { color: var(--faint); font-size: 13px; margin: 10px 0 0; white-space: pre-wrap; max-height: 90px; overflow: hidden; }
+    .ap-orden { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 14px; }
+    .ap-orden:first-of-type { border-top: 0; }
+    .ap-orden small { color: var(--faint); }
+    .ap-total { font-weight: 800; margin-top: 10px; }
+    .ap-coms { font-size: 13px; line-height: 1.55; max-height: 320px; overflow-y: auto; padding-left: 18px; margin: 6px 0 0; }
+    .ap-coms .h { list-style: none; margin-left: -18px; font-weight: 800; color: var(--yellow); margin-top: 8px; }
+    .ap-error { color: #e55; font-size: 14px; white-space: pre-wrap; }
+    .ap-bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); display: flex; gap: 10px; justify-content: center; }
+    .ap-btn { flex: 1; max-width: 320px; border: 0; border-radius: 14px; padding: 14px; font: inherit; font-weight: 800; font-size: 16px; cursor: pointer; }
+    .ap-btn--ok { background: var(--yellow); color: #111; }
+    .ap-btn--no { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    .ap-btn:disabled { opacity: .5; cursor: default; }
+    .ap-msg { text-align: center; font-size: 14px; margin: 10px 0; min-height: 18px; }
+  </style>
+</head>
+<body>
+  {% set o = post.ordenes or {} %}
+  {% set meta = post.meta or {} %}
+  <main class="ap-main">
+    <section class="ap-card">
+      <div class="ap-head">
+        <b>@{{ meta.owner_username or post.client_ig_username }} · {{ 'reel' if post.es_video else 'post' }}</b>
+        <span class="ap-estado ap-estado--{{ post.estado }}" id="estado">{{ post.estado }}</span>
+      </div>
+      <p style="margin:8px 0 0"><a href="{{ post.url }}" target="_blank" rel="noopener">{{ post.url }}</a></p>
+      {% if meta.caption %}<p class="ap-caption">{{ meta.caption }}</p>{% endif %}
+    </section>
+
+    {% if post.error %}
+    <section class="ap-card"><p class="ap-error">{{ post.error }}</p></section>
+    {% endif %}
+
+    {% if o %}
+    <section class="ap-card">
+      <h2>Órdenes</h2>
+      {% for x in o.comentarios or [] %}
+      <div class="ap-orden">
+        <span>{{ x.cantidad }} {{ x.productoNombre }}{% if x.turno %} <small>(tanda {{ x.turno }})</small>{% endif %}</span>
+        <small>{{ 'ahora' if x.cuando == 'ahora' else x.fechaProgramada }}</small>
+      </div>
+      {% endfor %}
+      {% for x in o.trafico or [] %}
+      <div class="ap-orden">
+        <span>{{ '{:,}'.format(x.cantidad|int).replace(',', '.') }} {{ x.prod }}{% if x._parte %} <small>(parte {{ x._parte }})</small>{% endif %}{% if x._flojo %} <small>📉 post flojo</small>{% endif %}</span>
+        <small>{{ x.fecha_programada or 'ahora' }}{% if x.costo %} · ${{ '%.2f'|format(x.costo) }}{% endif %}</small>
+      </div>
+      {% endfor %}
+      <p class="ap-total">Costo tráfico: ${{ '%.2f'|format(post.costo or 0) }}
+        {% if meta.campana and meta.campana.idventa %}<small style="font-weight:500;color:var(--faint)"> · campaña #{{ meta.campana.idventa }}{% if meta.campana.saldo is not none %} (saldo ${{ '%.2f'|format(meta.campana.saldo|float) }}){% endif %}</small>{% endif %}
+      </p>
+      {% if meta.supera_tope %}<p class="ap-error">Pasa tu tope diario: no sale solo, solo con tu OK.</p>{% endif %}
+      {% if post.estado == 'pendiente' and post.vence_at %}
+      <p style="color:var(--faint);font-size:13px">Plazo para decidir: <span id="vence" data-t="{{ post.vence_at }}"></span></p>
+      {% endif %}
+    </section>
+
+    {% for x in o.comentarios or [] %}
+    <section class="ap-card">
+      <h2>{{ x.productoNombre }}{% if x.turno %} · tanda {{ x.turno }}{% endif %}</h2>
+      <ul class="ap-coms">
+        {% for c in x.comentarios %}
+          {% if c in ('mujeres:', 'hombres:') %}<li class="h">{{ c }}</li>{% else %}<li>{{ c }}</li>{% endif %}
+        {% endfor %}
+      </ul>
+    </section>
+    {% endfor %}
+    {% endif %}
+
+    <p class="ap-msg" id="msg"></p>
+  </main>
+
+  {% if o and post.estado in ('pendiente', 'error') %}
+  <div class="ap-bar" id="bar">
+    <button class="ap-btn ap-btn--no" onclick="decidir('descartar')">Descartar</button>
+    <button class="ap-btn ap-btn--ok" onclick="decidir('mandar')">{{ 'Reintentar' if post.estado == 'error' else 'Mandar' }}</button>
+  </div>
+  {% endif %}
+
+  <script>
+    (function () {
+      try { if (localStorage.getItem("theme") === "light") document.body.classList.add("light"); } catch (e) {}
+      const v = document.getElementById("vence");
+      if (v) {
+        const t = new Date(v.dataset.t);
+        const tick = () => {
+          const s = Math.round((t - new Date()) / 1000);
+          v.textContent = s > 0 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "vencido";
+        };
+        tick(); setInterval(tick, 1000);
+      }
+    })();
+
+    async function decidir(accion) {
+      const msg = document.getElementById("msg");
+      document.querySelectorAll(".ap-btn").forEach(b => b.disabled = true);
+      msg.textContent = accion === "mandar" ? "Mandando al CRM..." : "Descartando...";
+      try {
+        const r = await fetch(`/agente/p/{{ token }}/${accion}`, { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          msg.textContent = d.error || "No se pudo.";
+        } else if (d.estado === "enviado") {
+          msg.textContent = "✅ Mandado.";
+        } else if (d.estado === "descartado") {
+          msg.textContent = "Descartado.";
+        } else {
+          msg.textContent = (d.estado === "revisar" ? "❓ " : "❌ ") + (d.error || d.estado);
+        }
+        document.getElementById("estado").textContent = d.estado || "";
+        if (d.estado === "error") document.querySelectorAll(".ap-btn").forEach(b => b.disabled = false);
+        else document.getElementById("bar")?.remove();
+      } catch (e) {
+        msg.textContent = "Se cortó la conexión. Recargá la página para ver en qué quedó antes de reintentar.";
+      }
+    }
+  </script>
+</body>
+</html>

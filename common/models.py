@@ -409,3 +409,94 @@ class IgSession(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow,
                         onupdate=_utcnow)
+
+
+class AutoAgente(Base):
+    """El agente automático de una cuenta: mira los perfiles de sus clientes y,
+    cuando sale un post nuevo, genera los comentarios, arma las órdenes y le
+    pide el OK al vendedor por Telegram (o las manda solo si no contesta).
+
+    Lo no obvio: `crm_password_enc`. La migración 0021 sacó las contraseñas del
+    CRM de la base a propósito, y el panel sigue sin guardarlas. Esta columna es
+    la excepción, y solo para las cuentas que prenden el agente: mandar órdenes
+    sin el vendedor delante exige loguearse al CRM, y sin la contraseña no hay
+    con qué. Se carga sola al prender el agente (sale de la sesión del vendedor)
+    y se refresca en cada login; apagar el agente la borra.
+    """
+    __tablename__ = "auto_agentes"
+
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"),
+                        primary_key=True)
+    activo = Column(Boolean, nullable=False, default=False, server_default="false")
+    crm_password_enc = Column(Text, nullable=True)
+    # A qué chat de Telegram se le pide el OK. Sale del /start que el vendedor le
+    # da al bot de avisos con el código de vinculación (`tg_codigo`).
+    tg_chat_id = Column(String(40), nullable=True)
+    tg_codigo = Column(String(40), nullable=True)
+    # Cuánto se espera el OK y qué se hace si no llega: "mandar" | "descartar".
+    espera_min = Column(Integer, nullable=False, default=20, server_default="20")
+    si_no_contesta = Column(String(20), nullable=False, default="mandar",
+                            server_default="mandar")
+    # Tope de gasto en tráfico por día (USD, de lo que cotiza el CRM). Pasado el
+    # tope el agente sigue armando, pero no manda nada sin el OK explícito.
+    tope_diario_usd = Column(Float, nullable=True)
+    # Desde cuándo mira. Los posts publicados antes no se tocan: prender el
+    # agente no puede disparar órdenes para todo lo que el cliente ya tenía.
+    activado_at = Column(DateTime(timezone=True), nullable=True)
+    # El último ciclo que se reclamó. Hace de candado: si algún día corren dos
+    # procesos, solo uno revisa los perfiles en cada vuelta.
+    ultimo_ciclo_at = Column(DateTime(timezone=True), nullable=True)
+    ultimo_error = Column(Text, nullable=False, default="", server_default="")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow,
+                        onupdate=_utcnow)
+
+
+class AutoPost(Base):
+    """Un post que el agente vio en el perfil de un cliente, y qué hizo con él.
+
+    El unique (account_id, shortcode) es la garantía de que un post nunca se
+    procesa dos veces: dos procesos, un reinicio en el medio o el mismo post
+    apareciendo en dos ciclos chocan contra la base en vez de duplicar órdenes.
+
+    estado:
+      visto      → ya estaba cuando se prendió el agente (o es viejo): no se toca
+      generando  → generando comentarios / armando órdenes
+      pendiente  → armado, esperando el OK del vendedor hasta `vence_at`
+      enviando   → lo tomó alguien para mandarlo (el OK, o el vencimiento)
+      enviado    → el CRM lo aceptó
+      descartado → el vendedor dijo que no, o venció con "descartar"
+      error      → falló antes de mandar nada (se puede reintentar a mano)
+      revisar    → se cortó en el medio del envío: pudo haber entrado
+    """
+    __tablename__ = "auto_posts"
+    __table_args__ = (UniqueConstraint("account_id", "shortcode", name="uq_auto_post"),)
+
+    id = Column(Integer, primary_key=True)
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    client_ig_username = Column(String(100), nullable=False)
+    shortcode = Column(String(40), nullable=False)
+    url = Column(Text, nullable=False)
+    es_video = Column(Boolean, nullable=False, default=False, server_default="false")
+    taken_at = Column(DateTime(timezone=True), nullable=True)
+    estado = Column(String(20), nullable=False, default="generando",
+                    server_default="generando", index=True)
+    # Secreto del link de aprobación. Quien lo tiene puede mandar o descartar
+    # ESTE post, nada más.
+    token = Column(String(64), nullable=True, unique=True)
+    # Lo generado y lo armado, tal cual se va a mandar:
+    # comentarios: lista con los encabezados de género (como sale de la IA)
+    # ordenes: {"comentarios": [...forma front], "trafico": [...forma CRM]}
+    comentarios = Column(JSON, nullable=True)
+    meta = Column(JSON, nullable=True)
+    ordenes = Column(JSON, nullable=True)
+    costo = Column(Float, nullable=True)
+    vence_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    decidido_por = Column(String(40), nullable=False, default="", server_default="")
+    error = Column(Text, nullable=False, default="", server_default="")
+    resultado = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, index=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow,
+                        onupdate=_utcnow)
+    enviado_at = Column(DateTime(timezone=True), nullable=True)

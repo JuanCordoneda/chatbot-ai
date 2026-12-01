@@ -486,6 +486,18 @@ def _exigir_interno():
     return None
 
 
+@app.route("/interno/ig/ultimos_posts", methods=["GET"])
+def interno_ultimos_posts():
+    """Los últimos posts de un perfil, para el agente automático del webService.
+    Usa las sesiones del scraper, así que pide la cabecera interna."""
+    no = _exigir_interno()
+    if no:
+        return no
+    from modules.post_processor import ultimos_posts
+    r = ultimos_posts(request.args.get("username", ""))
+    return jsonify(r), (200 if "posts" in r else 502)
+
+
 @app.route("/admin/ig-sesiones", methods=["GET"])
 def admin_ig_sesiones():
     no = _exigir_interno()
@@ -1077,6 +1089,23 @@ def procesar_post_cancelar(job_id):
         ya_estaba = job["done"]
         job["cancelado"] = True
     return jsonify({"cancelado": True, "ya_terminado": ya_estaba})
+
+
+@app.route("/procesar_post/estado/<job_id>", methods=["GET"])
+def procesar_post_estado(job_id):
+    """El job entero de una vez, sin SSE: lo usa el agente automático, que no
+    tiene a nadie mirando la tanda aparecer."""
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            return jsonify({"error": "Job no encontrado"}), 404
+        return jsonify({
+            "done": job["done"],
+            "error": job["error"],
+            "error_info": job.get("error_info"),
+            "meta": job["meta"],
+            "comentarios": list(job["comentarios"]),
+        })
 
 
 @app.route("/procesar_post/stream/<job_id>", methods=["GET"])

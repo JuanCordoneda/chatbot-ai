@@ -17,7 +17,7 @@ from common.crypto import decrypt, encrypt
 from common.db import db_available, session_scope
 from common.models import (Account, User, Client, PromptRequest, UsageEvent,
                            PendingOrder, PostCache, TokenUsage, GrowiCall,
-                           IgSession)
+                           IgSession, AutoAgente, AutoPost)
 
 
 # ── Clientes ──────────────────────────────────────────────────────────────────
@@ -2204,3 +2204,290 @@ def delete_ig_session(session_id: int) -> bool:
             return False
         s.delete(x)
         return True
+
+
+# ── Agente automático ─────────────────────────────────────────────────────────
+#
+# Ver AutoAgente / AutoPost en common/models.py. Todas las transiciones de
+# estado que pueden terminar en un envío al CRM son UPDATE ... WHERE estado=X:
+# el OK del vendedor y el vencimiento pueden llegar en el mismo segundo, y solo
+# uno de los dos tiene que ganar.
+
+AUTO_ESTADOS_ABIERTOS = ("generando", "pendiente", "enviando")
+
+
+def _auto_agente_to_dict(a: AutoAgente) -> dict:
+    return {
+        "account_id": a.account_id,
+        "activo": bool(a.activo),
+        "tiene_password": bool(a.crm_password_enc),
+        "tg_chat_id": a.tg_chat_id or "",
+        "tg_codigo": a.tg_codigo or "",
+        "espera_min": a.espera_min,
+        "si_no_contesta": a.si_no_contesta or "mandar",
+        "tope_diario_usd": a.tope_diario_usd,
+        "activado_at": a.activado_at.isoformat() if a.activado_at else None,
+        "ultimo_ciclo_at": a.ultimo_ciclo_at.isoformat() if a.ultimo_ciclo_at else None,
+        "ultimo_error": a.ultimo_error or "",
+    }
+
+
+def get_auto_agente(account_id: int) -> Optional[dict]:
+    if not db_available() or not account_id:
+        return None
+    with session_scope() as s:
+        a = s.get(AutoAgente, account_id)
+        return _auto_agente_to_dict(a) if a else None
+
+
+def guardar_auto_agente(account_id: int, **campos) -> dict:
+    """Alta o cambio de la config del agente de una cuenta.
+
+    `password` (en claro) se guarda cifrada; None la deja como está y "" la
+    borra. Apagar el agente la borra siempre: la contraseña está en la base
+    solo mientras el agente la necesita.
+    """
+    if not db_available():
+        raise RepoError("No hay base de datos.")
+    with session_scope() as s:
+        a = s.get(AutoAgente, account_id)
+        if a is None:
+            a = AutoAgente(account_id=account_id)
+            s.add(a)
+        if "activo" in campos and campos["activo"] is not None:
+            nuevo = bool(campos["activo"])
+            if nuevo and not a.activo:
+                # Desde ahora: lo publicado antes no dispara nada.
+                a.activado_at = _utcnow_naive()
+            a.activo = nuevo
+            if not nuevo:
+                a.crm_password_enc = None
+        if campos.get("password") is not None:
+            a.crm_password_enc = encrypt(campos["password"]) if campos["password"] else None
+        for k in ("tg_chat_id", "tg_codigo"):
+            if k in campos:
+                setattr(a, k, (str(campos[k]).strip() or None) if campos[k] is not None else None)
+        if campos.get("espera_min") is not None:
+            a.espera_min = max(1, min(24 * 60, int(campos["espera_min"])))
+        if campos.get("si_no_contesta") in ("mandar", "descartar"):
+            a.si_no_contesta = campos["si_no_contesta"]
+        if "tope_diario_usd" in campos:
+            t = campos["tope_diario_usd"]
+            a.tope_diario_usd = float(t) if t not in (None, "") else None
+        if "ultimo_error" in campos:
+            a.ultimo_error = (campos["ultimo_error"] or "")[:2000]
+        s.flush()
+        return _auto_agente_to_dict(a)
+
+
+def password_del_agente(account_id: int) -> str:
+    """La contraseña del CRM guardada para el agente, en claro. "" si no hay,
+    si el agente está apagado o si no se puede descifrar."""
+    if not db_available() or not account_id:
+        return ""
+    try:
+        with session_scope() as s:
+            a = s.get(AutoAgente, account_id)
+            if a is None or not a.activo or not a.crm_password_enc:
+                return ""
+            return decrypt(a.crm_password_enc) or ""
+    except Exception as e:
+        print(f"[agente] no pude leer la contraseña guardada de la cuenta "
+              f"{account_id}: {e!r}", flush=True)
+        return ""
+
+
+def auto_agentes_activos() -> list[dict]:
+    if not db_available():
+        return []
+    try:
+        with session_scope() as s:
+            filas = s.query(AutoAgente).filter(AutoAgente.activo.is_(True)).all()
+            return [_auto_agente_to_dict(a) for a in filas]
+    except Exception as e:
+        print(f"[agente] no pude listar los agentes activos: {e!r}", flush=True)
+        return []
+
+
+def auto_agentes_esperando_telegram() -> list[dict]:
+    """Los que tienen un código de vinculación de Telegram sin usar."""
+    if not db_available():
+        return []
+    with session_scope() as s:
+        filas = s.query(AutoAgente).filter(AutoAgente.tg_codigo.isnot(None)).all()
+        return [_auto_agente_to_dict(a) for a in filas]
+
+
+def reclamar_ciclo_agente(account_id: int, cada_min: int) -> bool:
+    """¿Le toca revisar los perfiles a esta cuenta? Si sí, lo marca en la misma
+    sentencia: con dos procesos corriendo, solo uno gana cada vuelta."""
+    if not db_available():
+        return False
+    from datetime import timedelta
+    from sqlalchemy import or_, update
+    ahora = _utcnow_naive()
+    limite = ahora - timedelta(minutes=cada_min)
+    with session_scope() as s:
+        r = s.execute(
+            update(AutoAgente)
+            .where(AutoAgente.account_id == account_id,
+                   AutoAgente.activo.is_(True),
+                   or_(AutoAgente.ultimo_ciclo_at.is_(None),
+                       AutoAgente.ultimo_ciclo_at <= limite))
+            .values(ultimo_ciclo_at=ahora)
+        )
+        return (r.rowcount or 0) > 0
+
+
+def _auto_post_to_dict(p: AutoPost) -> dict:
+    return {
+        "id": p.id,
+        "account_id": p.account_id,
+        "client_ig_username": p.client_ig_username,
+        "shortcode": p.shortcode,
+        "url": p.url,
+        "es_video": bool(p.es_video),
+        "taken_at": p.taken_at.isoformat() if p.taken_at else None,
+        "estado": p.estado,
+        "token": p.token,
+        "comentarios": p.comentarios or [],
+        "meta": p.meta or {},
+        "ordenes": p.ordenes or {},
+        "costo": p.costo,
+        "vence_at": p.vence_at.isoformat() if p.vence_at else None,
+        "decidido_por": p.decidido_por or "",
+        "error": p.error or "",
+        "resultado": p.resultado,
+        "created_at": p.created_at.isoformat() if p.created_at else None,
+        "enviado_at": p.enviado_at.isoformat() if p.enviado_at else None,
+    }
+
+
+def shortcodes_vistos(account_id: int, shortcodes: list) -> set:
+    if not db_available() or not shortcodes:
+        return set()
+    with session_scope() as s:
+        filas = (s.query(AutoPost.shortcode)
+                  .filter(AutoPost.account_id == account_id,
+                          AutoPost.shortcode.in_(list(shortcodes)))
+                  .all())
+        return {f[0] for f in filas}
+
+
+def crear_auto_post(account_id: int, client_ig: str, shortcode: str, url: str, *,
+                    taken_at=None, es_video=False, estado="generando") -> Optional[dict]:
+    """Registra un post visto. Devuelve None si ya estaba (otro proceso o un
+    ciclo anterior lo tomó): el unique de la tabla es el que decide."""
+    if not db_available():
+        return None
+    from sqlalchemy.exc import IntegrityError
+    try:
+        with session_scope() as s:
+            p = AutoPost(account_id=account_id,
+                         client_ig_username=(client_ig or "").strip().lower(),
+                         shortcode=shortcode, url=url, taken_at=taken_at,
+                         es_video=bool(es_video), estado=estado)
+            s.add(p)
+            s.flush()
+            return _auto_post_to_dict(p)
+    except IntegrityError:
+        return None
+
+
+def get_auto_post(post_id: int = None, *, token: str = None) -> Optional[dict]:
+    if not db_available() or not (post_id or token):
+        return None
+    with session_scope() as s:
+        q = s.query(AutoPost)
+        q = q.filter(AutoPost.id == post_id) if post_id else q.filter(AutoPost.token == token)
+        p = q.first()
+        return _auto_post_to_dict(p) if p else None
+
+
+def actualizar_auto_post(post_id: int, *, desde: Optional[tuple] = None, **campos) -> bool:
+    """Cambia campos de un post. Con `desde`, solo si el estado actual es uno de
+    esos (y devuelve si lo cambió): es el claim atómico de las transiciones."""
+    if not db_available():
+        return False
+    from sqlalchemy import update
+    validos = {"estado", "token", "comentarios", "meta", "ordenes", "costo",
+               "vence_at", "decidido_por", "error", "resultado", "enviado_at"}
+    valores = {k: v for k, v in campos.items() if k in validos}
+    if "error" in valores:
+        valores["error"] = (valores["error"] or "")[:4000]
+    valores["updated_at"] = _utcnow_naive()
+    with session_scope() as s:
+        q = update(AutoPost).where(AutoPost.id == post_id)
+        if desde:
+            q = q.where(AutoPost.estado.in_(list(desde)))
+        r = s.execute(q.values(**valores))
+        return (r.rowcount or 0) > 0
+
+
+def auto_posts_vencidos() -> list[dict]:
+    """Pendientes cuyo plazo para el OK ya pasó."""
+    if not db_available():
+        return []
+    with session_scope() as s:
+        filas = (s.query(AutoPost)
+                  .filter(AutoPost.estado == "pendiente",
+                          AutoPost.vence_at.isnot(None),
+                          AutoPost.vence_at <= _utcnow_naive())
+                  .order_by(AutoPost.vence_at.asc())
+                  .all())
+        return [_auto_post_to_dict(p) for p in filas]
+
+
+def rescatar_auto_posts_colgados(minutos: int = 30) -> int:
+    """'generando' o 'enviando' de hace rato = el proceso murió en el medio.
+    'generando' pasa a error (no salió nada, se puede reintentar); 'enviando' a
+    revisar (pudo haber entrado al CRM: que lo mire un humano)."""
+    if not db_available():
+        return 0
+    from datetime import timedelta
+    limite = _utcnow_naive() - timedelta(minutes=minutos)
+    n = 0
+    with session_scope() as s:
+        filas = (s.query(AutoPost)
+                  .filter(AutoPost.estado.in_(("generando", "enviando")),
+                          AutoPost.updated_at <= limite)
+                  .all())
+        for p in filas:
+            if p.estado == "generando":
+                p.estado = "error"
+                p.error = "Se cortó mientras generaba (probablemente un reinicio)."
+            else:
+                p.estado = "revisar"
+                p.error = ("Se cortó en el medio del envío: revisá en Growi si las "
+                           "órdenes entraron antes de volver a mandarlas.")
+            n += 1
+    return n
+
+
+def list_auto_posts(account_id: int, limite: int = 50) -> list[dict]:
+    if not db_available():
+        return []
+    with session_scope() as s:
+        filas = (s.query(AutoPost)
+                  .filter(AutoPost.account_id == account_id,
+                          AutoPost.estado != "visto")
+                  .order_by(AutoPost.created_at.desc())
+                  .limit(limite)
+                  .all())
+        return [_auto_post_to_dict(p) for p in filas]
+
+
+def gasto_auto_hoy(account_id: int) -> float:
+    """Lo que el agente mandó hoy (hora AR) en tráfico, según la cotización."""
+    if not db_available():
+        return 0.0
+    from datetime import datetime, timedelta, timezone
+    ar = timezone(timedelta(hours=-3))
+    inicio = datetime.now(ar).replace(hour=0, minute=0, second=0, microsecond=0)
+    with session_scope() as s:
+        filas = (s.query(AutoPost.costo)
+                  .filter(AutoPost.account_id == account_id,
+                          AutoPost.estado.in_(("enviado", "enviando", "revisar")),
+                          AutoPost.enviado_at >= inicio)
+                  .all())
+        return float(sum(f[0] or 0 for f in filas))

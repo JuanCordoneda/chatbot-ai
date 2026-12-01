@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GROWI — Agente</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css?v=1786864000" />
+  <link rel="icon" type="image/jpeg" href="/static/logo_mini.jpg" />
+  <style>
+    .ag-main { max-width: 760px; margin: 0 auto; padding: 24px 16px 60px; }
+    .ag-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; margin-bottom: 16px; }
+    .ag-card h2 { margin: 0 0 6px; font-size: 18px; }
+    .ag-sub { color: var(--faint); font-size: 13px; margin: 0 0 14px; line-height: 1.5; }
+    .ag-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+    .ag-row label { font-size: 14px; color: var(--muted); }
+    .ag-row input, .ag-row select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font: inherit; font-size: 14px; }
+    .ag-row input[type=number] { width: 90px; }
+    .ag-btn { background: var(--yellow); color: #111; border: 0; border-radius: 12px; padding: 10px 16px; font: inherit; font-weight: 700; cursor: pointer; }
+    .ag-btn--ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    .ag-pill { display: inline-block; padding: 3px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; }
+    .ag-on { background: rgba(60,200,110,.18); color: #3cc86e; }
+    .ag-off { background: rgba(255,255,255,.08); color: var(--faint); }
+    .ag-warn { color: #e5a400; font-size: 13px; }
+    .ag-list { list-style: none; padding: 0; margin: 0; }
+    .ag-list li { display: flex; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); font-size: 14px; }
+    .ag-list li:first-child { border-top: 0; }
+    .ag-list a { color: var(--yellow); text-decoration: none; }
+    .ag-estado { font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--faint); white-space: nowrap; }
+    .ag-estado--pendiente { color: var(--yellow); }
+    .ag-estado--enviado { color: #3cc86e; }
+    .ag-estado--error, .ag-estado--revisar { color: #e55; }
+    .ag-msg { font-size: 13px; margin-top: 8px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-left">
+        <a href="/" class="logo-link" title="Ir al inicio"><img src="/static/growi.png" alt="GROWI" class="logo" /></a>
+        <span class="header-sep"></span>
+        <span class="header-tag">Agente</span>
+      </div>
+      <div class="header-actions">
+        <div class="header-btn-group">
+          <a class="header-action-btn header-action-btn--primary" href="/"><span>Generador</span></a>
+        </div>
+      </div>
+    </header>
+
+    <main class="ag-main">
+      <section class="ag-card">
+        <h2>Agente automático
+          {% if ag.activo %}<span class="ag-pill ag-on">Prendido</span>{% else %}<span class="ag-pill ag-off">Apagado</span>{% endif %}
+        </h2>
+        <p class="ag-sub">
+          Cada {{ cada_min }} minutos (de {{ desde_h }} a {{ hasta_h }} h) mira los perfiles de tus clientes activos ({{ clientes|length }}).
+          Cuando sale un post o reel nuevo, genera los comentarios, arma las órdenes con la ficha
+          del cliente (comentarios + rangos) y te manda un link por Telegram para que des el OK.
+          Lo que ya estaba publicado cuando lo prendés no se toca.
+        </p>
+        {% if not prendido_server %}
+        <p class="ag-warn">⚠️ El agente no está habilitado en el servidor todavía: podés dejarlo
+          configurado, pero no va a mirar los perfiles hasta que el admin lo active.</p>
+        {% endif %}
+        {% if ag.ultimo_error %}
+        <p class="ag-warn" style="white-space:pre-line">Última vuelta, perfiles que no se pudieron leer:
+{{ ag.ultimo_error }}</p>
+        {% endif %}
+
+        <div class="ag-row">
+          <label>Esperar el OK</label>
+          <input type="number" id="espera" min="1" max="1440" value="{{ ag.espera_min or 20 }}" />
+          <label>min, y si no contesto:</label>
+          <select id="si-no">
+            <option value="mandar" {% if (ag.si_no_contesta or 'mandar') == 'mandar' %}selected{% endif %}>mandarlo igual</option>
+            <option value="descartar" {% if ag.si_no_contesta == 'descartar' %}selected{% endif %}>descartarlo</option>
+          </select>
+        </div>
+        <div class="ag-row">
+          <label>Tope de tráfico por día (USD, vacío = sin tope)</label>
+          <input type="number" id="tope" min="0" step="0.5" value="{{ ag.tope_diario_usd if ag.tope_diario_usd is not none else '' }}" />
+        </div>
+        <div class="ag-row">
+          {% if ag.activo %}
+          <button class="ag-btn" onclick="guardar()">Guardar</button>
+          <button class="ag-btn ag-btn--ghost" onclick="guardar(false)">Apagar</button>
+          {% else %}
+          <button class="ag-btn" onclick="guardar(true)">Prender el agente</button>
+          {% endif %}
+        </div>
+        <p class="ag-sub" style="margin-top:10px">
+          Al prenderlo se guarda tu contraseña de Growi (cifrada) para poder mandar las órdenes
+          sin que estés logueado. Al apagarlo se borra.
+        </p>
+        <div class="ag-msg" id="msg"></div>
+      </section>
+
+      <section class="ag-card">
+        <h2>Telegram</h2>
+        {% if not hay_bot %}
+          <p class="ag-sub">El bot de Telegram todavía no está configurado en el servidor. Mientras
+            tanto, los posts nuevos aparecen abajo en esta página y se abren desde ahí.</p>
+        {% elif ag.tg_chat_id %}
+          <p class="ag-sub">Vinculado ✅ — los avisos te llegan ahí.</p>
+          <button class="ag-btn ag-btn--ghost" onclick="post({desvincular_telegram: true})">Desvincular</button>
+        {% elif tg_link %}
+          <p class="ag-sub">Abrí este link en el celu y apretá <b>Iniciar</b>. En menos de un minuto queda vinculado (recargá esta página).</p>
+          <a class="ag-btn" href="{{ tg_link }}" target="_blank" rel="noopener">Abrir el bot en Telegram</a>
+        {% else %}
+          <p class="ag-sub">Sin Telegram vinculado, los avisos le llegan al admin.</p>
+          <button class="ag-btn" onclick="post({vincular_telegram: true})">Vincular Telegram</button>
+        {% endif %}
+      </section>
+
+      <section class="ag-card">
+        <h2>Últimos posts</h2>
+        {% if posts %}
+        <ul class="ag-list">
+          {% for p in posts %}
+          <li>
+            <span>
+              <b>@{{ p.client_ig_username }}</b> ·
+              {% if p.token %}<a href="/agente/p/{{ p.token }}">{{ p.url.split('/')[-2] }}</a>{% else %}<a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.url.split('/')[-2] }}</a>{% endif %}
+              {% if p.costo %} · ${{ '%.2f'|format(p.costo) }}{% endif %}
+              {% if p.error %}<br><small style="color:var(--faint)">{{ p.error[:160] }}</small>{% endif %}
+            </span>
+            <span class="ag-estado ag-estado--{{ p.estado }}">{{ p.estado }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="ag-sub">Todavía no vio ningún post nuevo.</p>
+        {% endif %}
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      try { if (localStorage.getItem("theme") === "light") document.body.classList.add("light"); } catch (e) {}
+    })();
+
+    async function post(body) {
+      const msg = document.getElementById("msg");
+      msg.textContent = "Guardando...";
+      try {
+        const r = await fetch("/api/agente", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (d.relogin) { location.href = "/login?next=/agente"; return; }
+        if (!r.ok) { msg.textContent = d.error || "No se pudo guardar."; return; }
+        location.reload();
+      } catch (e) {
+        msg.textContent = "No se pudo guardar: " + e.message;
+      }
+    }
+
+    function guardar(activo) {
+      const tope = document.getElementById("tope").value.trim();
+      const body = {
+        espera_min: parseInt(document.getElementById("espera").value, 10) || 20,
+        si_no_contesta: document.getElementById("si-no").value,
+        tope_diario_usd: tope === "" ? null : parseFloat(tope),
+      };
+      if (activo !== undefined) body.activo = activo;
+      post(body);
+    }
+  </script>
+</body>
+</html>
