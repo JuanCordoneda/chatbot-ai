@@ -1872,6 +1872,60 @@ def _catalogo(rrss_id, account_id=None, usar_cache=True):
     return lista
 
 
+# Precio de LISTA (lo que paga el cliente) de cada producto: sale de la
+# calculadora de precios del panel de Growi. No es lo que se descuenta de la
+# campaña —eso es la tarifa del catálogo de tráfico—, pero el vendedor lo
+# necesita para cotizarle al cliente. Mismo TTL que el catálogo.
+_VENTA_CACHE = {}
+
+
+def _precios_de_lista(rrss_id, account_id=None, usar_cache=True):
+    """{producto_id: {"precio": total, "cantidad": n, "unidad": str}} con el
+    precio de lista por cada `cantidad` unidades. {} si el CRM no lo da (un
+    perfil sin acceso a la calculadora): los precios de lista son un extra y no
+    pueden tirar el selector de productos."""
+    if account_id is None:
+        account_id = session.get("account_id") if has_request_context() else None
+    clave = (account_id, int(rrss_id))
+    hit = _VENTA_CACHE.get(clave)
+    if usar_cache and hit and time.time() - hit[0] < _CATALOGO_TTL:
+        return hit[1]
+    precios = {}
+    try:
+        d = (_api("GET", "/catalogo/calculadora/catalogo", account_id=account_id,
+                  params={"rrss_id": int(rrss_id)}) or {}).get("data") or {}
+        for cat in d.get("categorias") or []:
+            for o in cat.get("opciones") or []:
+                try:
+                    cant = int(o.get("cantidad") or 1000)
+                    precios[int(o["producto_id"])] = {
+                        "precio": round(float(o.get("precio_unitario") or 0) * cant, 4),
+                        "cantidad": cant,
+                        "unidad": (o.get("unidad") or "").strip().lower() or "unidades",
+                    }
+                except (KeyError, TypeError, ValueError):
+                    continue
+    except CredencialAusente:
+        raise
+    except Exception as e:
+        print(f"[precios] no pude leer los precios de lista de la red {rrss_id}: {e!r}",
+              flush=True)
+        return {}
+    _VENTA_CACHE[clave] = (time.time(), precios)
+    return precios
+
+
+def _tarifa(p):
+    """Lo que Growi descuenta de la campaña por este producto, como
+    {"costo": x, "cantidad": n} (x por cada n unidades), o None si no tiene
+    (los comentarios del equipo no cuestan)."""
+    t = p.get("tarifa_interna") or {}
+    try:
+        return {"costo": round(float(t["costo"]), 4), "cantidad": int(t.get("cantidad") or 1000)}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _cotizar(producto_id, rrss_id, cantidad, account_id=None, venta_id=None):
     """GET /trafico/cotizar: costo, demora y rango de un producto. Es la misma
     cotización que usa el panel de Growi y la que después descuenta el CRM."""
@@ -1985,15 +2039,20 @@ def demora():
 def productos():
     """Catálogo de una red agrupado por categoría, con la forma que tenía
     obtener_productos_con_precios.php: {categoría: [{id, label, comentario,
-    obscoment}]}. `comentario` = comentarios del equipo (los que generamos con
-    IA); `obscoment` = comentarios de panel (1759 JAP, custom)."""
+    obscoment, precio, venta}]}. `comentario` = comentarios del equipo (los que
+    generamos con IA); `obscoment` = comentarios de panel (1759 JAP, custom).
+    `precio` = lo que Growi descuenta de la campaña ({costo, cantidad}, None
+    si no cuesta); `venta` = precio de lista al cliente ({precio, cantidad,
+    unidad}, None si el CRM no lo informa)."""
     try:
         rrss_id = int(request.args.get("rrss", "1"))
     except (TypeError, ValueError):
         return jsonify({"error": "Red social inválida"}), 400
     try:
+        fresco = request.args.get("fresh") != "1"
+        lista = _precios_de_lista(rrss_id, usar_cache=fresco)
         grupos = {}
-        for p in _catalogo(rrss_id, usar_cache=request.args.get("fresh") != "1"):
+        for p in _catalogo(rrss_id, usar_cache=fresco):
             grupos.setdefault(p.get("categoria") or "Otros", []).append({
                 "id": p.get("id"),
                 "label": p.get("nombre") or "",
@@ -2001,6 +2060,8 @@ def productos():
                 "obscoment": bool(p.get("comentarios_en_observacion")),
                 "cantmin": p.get("cant_min"),
                 "cantmax": p.get("cant_max"),
+                "precio": _tarifa(p),
+                "venta": lista.get(p.get("id")),
             })
         return jsonify(grupos)
     except CredencialAusente:

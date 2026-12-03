@@ -272,14 +272,25 @@ async function cargarCalidades() {
     if (d.error) throw new Error(d.error);
     // El catálogo viene agrupado por familia; nos quedamos con la de followers.
     const grupo = Object.keys(d).find(k => /follower|seguidor/i.test(k));
-    calidades = grupo ? d[grupo].map(p => ({ id: String(p.id), nombre: p.label })) : [];
+    calidades = grupo ? d[grupo].map(p => ({ id: String(p.id), nombre: p.label,
+                                             precio: p.precio || null })) : [];
     if (!calidades.length) throw new Error("el CRM no ofrece followers para Instagram");
     sel.innerHTML = '<option value="" disabled selected>Seleccione</option>' +
-      calidades.map(c => `<option value="${esc(c.id)}">${esc(c.nombre)}</option>`).join("");
+      calidades.map(c => `<option value="${esc(c.id)}">${esc(c.nombre)}${c.precio ? ` · ${esc(precioPor(c.precio))}` : ""}</option>`).join("");
   } catch (e) {
     sel.innerHTML = '<option value="" disabled selected>Error al cargar</option>';
     showError("No pude traer las calidades del CRM: " + e.message);
   }
+}
+
+// Lo que Growi descuenta de la campaña por cada `cantidad` seguidores.
+function precioPor(p) {
+  const n = Number(p.costo) || 0;
+  const c = Number(p.cantidad) || 1;
+  // Mismo formato que la lista de precios de Generar órdenes (app.js).
+  const precio = "$" + n.toLocaleString("es-AR", { minimumFractionDigits: 2,
+                                                   maximumFractionDigits: n < 0.1 ? 4 : 3 });
+  return `${precio} c/${c.toLocaleString("es-AR")}`;
 }
 
 function calidadElegida() {

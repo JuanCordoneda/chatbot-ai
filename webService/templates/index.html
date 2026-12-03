@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=1793820000" />
+  <link rel="stylesheet" href="/static/style.css?v=1796400000" />
   <link rel="icon" type="image/jpeg" href="/static/logo_mini.jpg" />
   <!-- "Añadir a pantalla de inicio" en Safari: icono y nombre del atajo.
        El apple-touch-icon va con el fondo relleno de amarillo porque iOS le
@@ -536,10 +536,12 @@
               <div class="orden-label-row">
                 <label class="orden-label">Producto</label>
                 <span id="orden-demora-badge" class="orden-inline-badge orden-inline-badge--green hidden"></span>
+                <button type="button" class="precios-link" onclick="abrirListaPrecios()" title="Lo que cobra Growi por cada producto de esta red">💲 Ver precios</button>
               </div>
               <select id="orden-producto" class="orden-select" onchange="onProductoChange()">
                 <option value="" disabled selected>Seleccione</option>
               </select>
+              <span id="orden-precio-info" class="orden-field-hint precio-info hidden"></span>
               <span id="orden-producto-error" class="orden-field-error hidden">Seleccioná un producto</span>
             </div>
           </div>
@@ -718,6 +720,20 @@
     </div>
   </div>
 
+  <!-- Modal: lista de precios de Growi de la red social elegida. "Growi cobra"
+       es lo que se descuenta de la campaña; "precio de lista", lo que paga el
+       cliente según la calculadora de Growi. -->
+  <div id="precios-overlay" class="overlay hidden" onclick="if (event.target === this) cerrarListaPrecios()">
+    <div class="overlay-card fallidos-card precios-card">
+      <p class="overlay-title" id="precios-titulo">Precios de Growi</p>
+      <p class="intervalo-subtitle">"Growi cobra" es lo que se descuenta de la campaña. "Precio de lista" es lo que paga el cliente.</p>
+      <div id="precios-lista" class="precios-lista"></div>
+      <div class="intervalo-actions">
+        <button type="button" class="header-action-btn" onclick="cerrarListaPrecios()">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: envíos que no entraron al CRM.
        En Growi estas órdenes no figuran (justamente porque no entraron), así que
        este es el único lugar donde el vendedor puede verlas y saber por qué. -->
@@ -839,7 +855,7 @@
   <div id="copy-toast" class="copy-toast">✓ Copiado</div>
 
   <script src="/static/header-menu.js?v=1786880000"></script>
-  <script src="/static/app.js?v=1796200000"></script>
+  <script src="/static/app.js?v=1796400000"></script>
   <script src="/static/sesion.js?v=1786900000"></script>
 </body>
 </html>

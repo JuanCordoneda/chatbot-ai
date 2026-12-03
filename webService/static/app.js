@@ -2871,6 +2871,99 @@ function _avisoAtras() {
   }, 1600);
 }
 
+// ── Precios de Growi ─────────────────────────────────────────────────────────
+// Cada producto trae dos precios del CRM: `precio` es lo que Growi descuenta de
+// la campaña ({costo, cantidad}: $costo cada `cantidad` unidades) y `venta` el
+// precio de lista al cliente ({precio, cantidad, unidad}). Los comentarios del
+// equipo no tienen tarifa: no cuestan.
+
+// El nombre del producto de una <option>, sin el precio que se le suma al texto.
+function _nombreProductoOpt(opt) {
+  return (opt && (opt.dataset.nombre || opt.text)) || "";
+}
+
+function _fmtPlata(v) {
+  const n = Number(v) || 0;
+  // Hay tarifas de fracciones de centavo (views, shares): ahí hacen falta más
+  // decimales para que no se lean como $0.00.
+  const dec = n === 0 ? 2 : n < 0.1 ? 4 : 3;
+  return "$" + n.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: dec });
+}
+
+function _fmtPorCantidad(valor, cantidad) {
+  const c = Number(cantidad) || 1;
+  return `${_fmtPlata(valor)}${c === 1 ? " c/u" : ` c/${c.toLocaleString("es-AR")}`}`;
+}
+
+function _textoOpcionProducto(item) {
+  if (item.precio) return `${item.nombre} · ${_fmtPorCantidad(item.precio.costo, item.precio.cantidad)}`;
+  if (item.comentario) return `${item.nombre} · sin costo`;
+  return item.nombre;
+}
+
+function _productoActual() {
+  const sel = document.getElementById("orden-producto");
+  const rsId = document.getElementById("orden-redsocial")?.value;
+  const id = String(sel?.value || "");
+  if (!id) return null;
+  for (const g of _productosCache[rsId] || []) {
+    const it = g.items.find(x => String(x.id) === id);
+    if (it) return it;
+  }
+  return null;
+}
+
+// La línea debajo del selector: cuánto cobra Growi y a cuánto se vende.
+function _mostrarPrecioProducto() {
+  const el = document.getElementById("orden-precio-info");
+  if (!el) return;
+  const it = _productoActual();
+  if (!it || (!it.precio && !it.venta && !it.comentario)) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  const partes = [];
+  if (it.precio) partes.push(`Growi cobra ${_fmtPorCantidad(it.precio.costo, it.precio.cantidad)}`);
+  else if (it.comentario) partes.push("Growi no cobra este producto");
+  if (it.venta) partes.push(`precio de lista ${_fmtPorCantidad(it.venta.precio, it.venta.cantidad)}`);
+  el.textContent = "💲 " + partes.join(" · ");
+  el.classList.remove("hidden");
+}
+
+// Lista completa de precios de la red social elegida.
+function abrirListaPrecios() {
+  const rsId = document.getElementById("orden-redsocial")?.value;
+  const grupos = _productosCache[rsId];
+  const cuerpo = document.getElementById("precios-lista");
+  const red = document.getElementById("rs-selected-label")?.textContent || "";
+  document.getElementById("precios-titulo").textContent = `Precios de Growi${red ? " · " + red : ""}`;
+  if (!grupos || !grupos.length) {
+    cuerpo.innerHTML = '<p class="precios-vacio">Elegí una red social y esperá a que carguen los productos.</p>';
+  } else {
+    cuerpo.innerHTML = grupos.map(g => `
+      <div class="precios-grupo">
+        <div class="precios-grupo-t">${escapeHtml(g.grupo)}</div>
+        <table class="precios-tabla">
+          <thead><tr><th>Producto</th><th>Growi cobra</th><th>Precio de lista</th><th>Mín – Máx</th></tr></thead>
+          <tbody>${g.items.map(it => `
+            <tr>
+              <td>${escapeHtml(it.nombre)}</td>
+              <td>${it.precio ? _fmtPorCantidad(it.precio.costo, it.precio.cantidad) : (it.comentario ? "sin costo" : "—")}</td>
+              <td>${it.venta ? _fmtPorCantidad(it.venta.precio, it.venta.cantidad) : "—"}</td>
+              <td>${it.cantmin || it.cantmax ? `${(it.cantmin ?? "—").toLocaleString("es-AR")} – ${(it.cantmax ?? "—").toLocaleString("es-AR")}` : "—"}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`).join("");
+  }
+  show("precios-overlay");
+}
+
+function cerrarListaPrecios() {
+  hide("precios-overlay");
+}
+
 async function actualizarProductos() {
   const rsId = document.getElementById("orden-redsocial").value;
   const select = document.getElementById("orden-producto");
@@ -2882,6 +2975,7 @@ async function actualizarProductos() {
   document.getElementById("opt-split5").style.display = "none";
   document.getElementById("orden-demora-badge")?.classList.add("hidden");
   document.getElementById("orden-costo-badge")?.classList.add("hidden");
+  document.getElementById("orden-precio-info")?.classList.add("hidden");
   // El rango es por producto: al cambiar de red social el anterior ya no vale y
   // no tiene que clampear la cantidad del producto nuevo.
   _lastCantMin = null;
@@ -2916,7 +3010,10 @@ async function actualizarProductos() {
             // producto con las dos cosas gana `comentario` (los del equipo),
             // igual que en su propia pantalla.
             items: items.map(p => ({ id: p.id, nombre: p.label,
-                                     obscoment: !!p.obscoment && !p.comentario })),
+                                     obscoment: !!p.obscoment && !p.comentario,
+                                     comentario: !!p.comentario,
+                                     precio: p.precio || null, venta: p.venta || null,
+                                     cantmin: p.cantmin ?? null, cantmax: p.cantmax ?? null })),
           }));
         }
 
@@ -2928,7 +3025,10 @@ async function actualizarProductos() {
           for (const item of grupo.items) {
             const opt = document.createElement("option");
             opt.value = item.id;
-            opt.textContent = item.nombre;
+            // El precio va en el texto para verlo al elegir; el nombre queda
+            // aparte en data-nombre, que es lo que viaja en la orden.
+            opt.dataset.nombre = item.nombre;
+            opt.textContent = _textoOpcionProducto(item);
             if (item.obscoment) opt.dataset.obscoment = "1";
             og.appendChild(opt);
           }
@@ -3046,7 +3146,7 @@ function onProductoChange() {
   clearFieldError("orden-producto");
   const prodSelect = document.getElementById("orden-producto");
   const prodId = parseInt(prodSelect.value);
-  const prodNombre = (prodSelect.options[prodSelect.selectedIndex]?.text || "").toLowerCase();
+  const prodNombre = (_nombreProductoOpt(prodSelect.options[prodSelect.selectedIndex]) || "").toLowerCase();
   // Los de panel (1759, custom) tampoco: cada parte se llevaría la lista de
   // comentarios ENTERA en la observación, con un tercio de la cantidad.
   const isComment = _productoEsComentariosObs()
@@ -3061,8 +3161,9 @@ function onProductoChange() {
     if (pillAhora) pillAhora.classList.add("cuando-pill--active");
     document.getElementById("orden-fecha-wrap").classList.add("hidden");
   }
-  const productoNombre = prodSelect.options[prodSelect.selectedIndex]?.text || "";
+  const productoNombre = _nombreProductoOpt(prodSelect.options[prodSelect.selectedIndex]) || "";
   obtenerDemora(productoNombre);
+  _mostrarPrecioProducto();
 
   // TAREA 6: si el producto es like/view/share y el cliente tiene rango, mostramos
   // el botón 🎲 y autocompletamos la cantidad (solo si está vacía, para no pisar
@@ -3270,7 +3371,7 @@ function _entradasDeRango(v) {
 
 function _rangoDelProducto() {
   const prodSelect = document.getElementById("orden-producto");
-  const nombre = prodSelect.options[prodSelect.selectedIndex]?.text || "";
+  const nombre = _nombreProductoOpt(prodSelect.options[prodSelect.selectedIndex]) || "";
   const tipo = _tipoProducto(nombre);
   const ranges = window._clientRanges || {};
   const entradas = _entradasDeRango(tipo && ranges[tipo]);
@@ -3483,7 +3584,7 @@ function onVentaElegida() {
 // Tipo de producto actualmente elegido (likes/views/shares/reposts/saves/reach) o null.
 function _tipoActual() {
   const prodSelect = document.getElementById("orden-producto");
-  return _tipoProducto(prodSelect.options[prodSelect.selectedIndex]?.text || "");
+  return _tipoProducto(_nombreProductoOpt(prodSelect.options[prodSelect.selectedIndex]) || "");
 }
 
 // Cantidades ya enviadas a este cliente para ese tipo de producto. Se cachean por
@@ -3948,7 +4049,7 @@ function agregarOrden() {
   const comsObs = esComsObs ? _lineasComentariosObs(obsEl.value) : null;
   if (esComsObs) cantidadEl.value = comsObs.length || "";
   const cantidad = parseInt(cantidadEl.value);
-  const tipoOrden = _tipoProducto(prodSelect.options[prodSelect.selectedIndex]?.text || "");
+  const tipoOrden = _tipoProducto(_nombreProductoOpt(prodSelect.options[prodSelect.selectedIndex]) || "");
   const pisoViews = _pisoViewsActual();
   if (esComsObs && !comsObs.length) {
     setFieldError("orden-cantidad", "Cargá los comentarios abajo, uno por línea");
@@ -3986,7 +4087,7 @@ function agregarOrden() {
   const nSplit = cuando === "split3" ? 3 : cuando === "split5" ? 5 : 0;
   const linkNorm = link.toLowerCase();
   const prodId = parseInt(prodSelect.value);
-  const prodNombre = prodSelect.options[prodSelect.selectedIndex].text;
+  const prodNombre = _nombreProductoOpt(prodSelect.options[prodSelect.selectedIndex]);
   const fechaProgCand = cuando === "programar" && fechaEl.value ? _fechaCRM(fechaEl.value) : "";
   const firmaCand = _firmaOrden({ productoId: prodId, link, cuando, fechaProgramada: fechaProgCand });
 
@@ -4012,7 +4113,7 @@ function agregarOrden() {
     redsocial: document.getElementById("rs-selected-label")?.textContent || "Instagram",
     redsocialId: rsSelect.value,
     productoId: parseInt(prodSelect.value),
-    productoNombre: prodSelect.selectedIndex >= 0 ? prodSelect.options[prodSelect.selectedIndex].text : "",
+    productoNombre: prodSelect.selectedIndex >= 0 ? _nombreProductoOpt(prodSelect.options[prodSelect.selectedIndex]) : "",
     link,
     // Comentarios de panel: la lista limpia (sin líneas vacías) es la obs, y
     // se guarda aparte para mostrarla y no volver a ofrecer esos textos.

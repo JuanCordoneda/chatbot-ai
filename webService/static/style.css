@@ -6109,3 +6109,68 @@ body.light .genero-seccion { box-shadow: 0 2px 10px -6px rgba(0,0,0,0.18); }
   #step-comentarios .scrape-item { min-width: 0; }
   #step-comentarios .scrape-value { overflow-wrap: break-word; font-size: .95rem; }
 }
+
+
+/* ── Precios de Growi ─────────────────────────────────────────────────────── */
+.precios-link {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--accent, #f5a800);
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+}
+.precios-link:hover { text-decoration: underline; }
+.precio-info { margin-top: 4px; display: block; }
+.precio-info.hidden { display: none; }
+
+.precios-card { width: min(760px, 94vw); }
+.precios-lista {
+  margin: 14px 0 18px;
+  max-height: min(62vh, 560px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.precios-grupo-t {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.precios-tabla {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  /* Una tabla por categoría: con anchos fijos las columnas quedan alineadas
+     entre todas y se lee como una sola lista. */
+  table-layout: fixed;
+}
+.precios-tabla th:nth-child(1) { width: 38%; }
+.precios-tabla th:nth-child(2), .precios-tabla th:nth-child(3) { width: 22%; }
+.precios-tabla td:first-child { overflow-wrap: anywhere; }
+.precios-tabla th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 0.68rem;
+  color: var(--muted);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border2);
+}
+.precios-tabla td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--surface2);
+  font-variant-numeric: tabular-nums;
+}
+.precios-tabla td:first-child { font-weight: 600; }
+.precios-tabla th:not(:first-child), .precios-tabla td:not(:first-child) { white-space: nowrap; }
+.precios-vacio { color: var(--muted); font-size: 0.85rem; }
+@media (max-width: 560px) {
+  .precios-card { padding: 22px 16px 18px; }
+  .precios-tabla th:nth-child(4), .precios-tabla td:nth-child(4) { display: none; }
+}
