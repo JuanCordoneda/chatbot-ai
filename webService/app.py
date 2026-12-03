@@ -1641,6 +1641,8 @@ def publicar():
         "resultado": {
             "ok": ok and not errores,
             "insertadas": crm.get("insertadas", 0),
+            "duplicadas": crm.get("duplicadas", 0),
+            "enviadas": crm.get("enviadas"),
             "messages": crm.get("messages") or [],
             "warnings": crm.get("warnings") or [],
             "errors": errores,
@@ -2004,6 +2006,9 @@ def costo_trafico():
                        cantmax=c.get("cant_max", out["cantmax"]),
                        costoTrafico=None if c.get("sin_precio") else c.get("costo"),
                        demora=c.get("demora"))
+        # Producto sin precio cargado en Growi: se puede mandar, lo valora un
+        # administrador y no suma al total (igual que en el panel de Growi).
+        out["sin_precio"] = bool(p) and _tarifa(p) is None and not p.get("escomentario")
         return jsonify(out)
     except CredencialAusente:
         raise
@@ -2396,6 +2401,10 @@ def _enviar_ordenes_crm_impl(ordenes, *, post_url="", cliente_ig="", idventa_ele
                               json=payload)
         print(f"[enviar_trafico] respuesta CRM ({resp.status_code}): {resp.text[:2000]}", flush=True)
         data = _interpretar_envio(resp, idventa)
+        # Cuántas órdenes le llegaron al CRM: un comentario con bloques de
+        # género son varias. El front compara las insertadas contra ESTO, no
+        # contra sus tarjetas, para que una mitad caída no pase inadvertida.
+        data["enviadas"] = len(api_ordenes)
         # La orden entró con ESTA campaña: si es otra que la que tenía la ficha,
         # queda preseteada para los próximos envíos del cliente.
         if data.get("success"):
@@ -2497,8 +2506,12 @@ def _registrar_uso_de_ordenes(accion, ordenes, crm, *, post_url=None, cliente_ig
         print(f"[uso] la tanda no entró completa; no registro consumo ({accion})", flush=True)
         return
     insertadas = crm.get("insertadas")
-    if insertadas is not None and insertadas < len(ordenes):
-        print(f"[uso] el CRM tomó {insertadas} de {len(ordenes)} órdenes; "
+    # Contra lo que le llegó al CRM (un comentario con dos géneros son dos
+    # órdenes), no contra las tarjetas: si no, entraba una mitad y se anotaba
+    # todo. Las duplicadas que descartó el CRM ya estaban cargadas: cuentan.
+    enviadas = crm.get("enviadas") or len(ordenes)
+    if insertadas is not None and insertadas + (crm.get("duplicadas") or 0) < enviadas:
+        print(f"[uso] el CRM tomó {insertadas} de {enviadas} órdenes; "
               f"no registro consumo para no quemar cantidades que no salieron", flush=True)
         return
     for o in ordenes:

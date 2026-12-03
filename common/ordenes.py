@@ -252,7 +252,12 @@ def a_formato_api(o: dict, catalogo: list, *, ahora=None, min_programada=None) -
     if p.get("comentarios_en_observacion"):
         # Comentarios de panel (1759 JAP, custom): antes viajaban en la obs, uno
         # por renglón; ahora el CRM los quiere como lista, igual que los otros.
-        crudos = o.get("comentarios") or obs.splitlines()
+        # Mismo conteo que el front (_lineasComentariosObs en app.js): se parte
+        # SOLO por saltos de línea. splitlines() también corta en \u2028, \x0c
+        # y otros, y una lista pegada con esos caracteres daba otra cantidad
+        # (y otro costo) que la que el vendedor vio en pantalla.
+        crudos = (o.get("comentarios")
+                  or obs.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
         lista = [t for t in (_limpiar_comentario(c) for c in crudos
                              if not es_header_genero(c)) if t]
         return [{**base, "cantidad": len(lista), "comentarios": lista}] if lista else []
@@ -353,15 +358,28 @@ def interpretar_envio(status: int, data) -> dict:
         return out
 
     insertadas = int(data.get("insertadas") or 0)
+    resumen = data.get("resumen") or {}
+    try:
+        duplicadas = int(resumen.get("duplicadas_omitidas") or 0)
+    except (TypeError, ValueError):
+        duplicadas = 0
     avisos = [a.get("texto") if isinstance(a, dict) else str(a)
               for a in (data.get("avisos") or [])]
     avisos = [a for a in avisos if a]
+    if insertadas <= 0 and duplicadas > 0:
+        # Todo lo que se mandó ya estaba cargado (doble clic, reenvío): el CRM
+        # lo descartó a propósito. No es un fallo, y tampoco hay nada que cobrar
+        # ni que reintentar.
+        return {"success": True, "insertadas": 0, "duplicadas": duplicadas,
+                "messages": [resumen_envio(data)], "warnings": avisos, "errors": [],
+                "resumen": resumen, "raw": data}
     if insertadas <= 0:
-        return {"success": False, "insertadas": 0, "messages": [], "warnings": [],
-                "errors": avisos or ["El CRM no creó ninguna orden."], "raw": data}
-    return {"success": True, "insertadas": insertadas,
+        return {"success": False, "insertadas": 0, "duplicadas": 0, "messages": [],
+                "warnings": [], "errors": avisos or ["El CRM no creó ninguna orden."],
+                "raw": data}
+    return {"success": True, "insertadas": insertadas, "duplicadas": duplicadas,
             "messages": [resumen_envio(data)], "warnings": avisos, "errors": [],
-            "resumen": data.get("resumen") or {}, "raw": data}
+            "resumen": resumen, "raw": data}
 
 
 def log_comentarios_debug(nombre: str, coms: list) -> None:

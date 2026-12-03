@@ -1205,6 +1205,12 @@ function _tipoParaNuevo() {
 }
 
 function agregarComentario(texto, index) {
+  // El índice que manda el stream no es único: "+ Agregar" a mano mientras se
+  // genera (o un "Cargar más" en paralelo) toma el mismo hueco que el próximo
+  // comentario que llega. Dos filas con el mismo índice comparten texto en
+  // comentariosGenerados (se mandaba el equivocado) y el ✎ de la de abajo
+  // abría la edición en la de arriba. Si el hueco ya está ocupado, va al final.
+  if (comentariosGenerados[index] !== undefined) index = comentariosGenerados.length;
   // Los encabezados de género (hombres:/mujeres:) marcan la sección: no se
   // muestran como comentarios, pero se guardan para reinyectarlos al enviar.
   const gen = generoDeHeader(texto);
@@ -1243,12 +1249,14 @@ function agregarComentario(texto, index) {
     <input type="checkbox" id="chk-${i}" ${autoElegido ? "checked" : ""} onchange="onCheckChange(${i})" />
     <span class="comentario-texto" id="txt-${i}">${escapeHtml(texto)}</span>
     ${switchGenero}
-    <button type="button" class="comentario-edit" title="Editar" onclick="editarComentario(event, ${i})">✎</button>
+    <button type="button" class="comentario-edit" title="Editar" onmousedown="event.preventDefault()" onclick="editarComentario(event, ${i})">✎</button>
   `;
   // Doble click/tap sobre el texto abre la edición, además del lápiz: en mobile
   // el lápiz es un blanco chico y el texto es todo el ancho de la fila.
   item.addEventListener("dblclick", (e) => {
     if (!e.target.classList.contains("comentario-texto")) return;
+    // Ya editando, el doble click es para seleccionar una palabra: no cierra.
+    if (e.target.isContentEditable) return;
     e.preventDefault();
     editarComentario(e, i);
   });
@@ -1337,9 +1345,13 @@ function _setTipo(index, nuevo) {
 }
 
 // Edición inline: el ✎ vuelve editable el texto; se guarda al salir o con Enter.
+// El ✎ no toma el foco (preventDefault en mousedown): si lo tomara, apretarlo
+// para cerrar la edición primero la guardaba por el blur y el click la reabría.
 function editarComentario(e, index) {
   e.stopPropagation();
-  const span = document.getElementById(`txt-${index}`);
+  // El texto se busca en la fila que se tocó, no por id global.
+  const span = e.currentTarget?.closest?.(".comentario-item")?.querySelector(".comentario-texto")
+    || document.getElementById(`txt-${index}`);
   if (!span) return;
   if (span.isContentEditable) { span.blur(); return; }
 
@@ -1360,6 +1372,8 @@ function editarComentario(e, index) {
     else span.textContent = comentariosGenerados[index];
     span.removeEventListener("blur", guardar);
     span.removeEventListener("keydown", onKey);
+    // El texto nuevo puede haber pasado a repetir (o dejado de repetir) otro.
+    marcarDuplicados();
   };
   const onKey = (ev) => {
     if (ev.key === "Enter") { ev.preventDefault(); span.blur(); }
@@ -2898,7 +2912,17 @@ function _fmtPorCantidad(valor, cantidad) {
 function _textoOpcionProducto(item) {
   if (item.precio) return `${item.nombre} · ${_fmtPorCantidad(item.precio.costo, item.precio.cantidad)}`;
   if (item.comentario) return `${item.nombre} · sin costo`;
-  return item.nombre;
+  return `${item.nombre} · sin precio`;
+}
+
+// Lo que cobra Growi por `cantidad` unidades de este producto, o null si no
+// se sabe. Comentarios del equipo: 0. Sin precio cargado: 0 (lo valora un
+// administrador y no suma al total, igual que en el panel de Growi).
+function _costoConTarifa(item, cantidad) {
+  if (!item) return null;
+  const n = Number(cantidad) || 0;
+  if (item.precio) return Math.round(item.precio.costo * n / item.precio.cantidad * 1e6) / 1e6;
+  return 0;
 }
 
 function _productoActual() {
@@ -2918,7 +2942,7 @@ function _mostrarPrecioProducto() {
   const el = document.getElementById("orden-precio-info");
   if (!el) return;
   const it = _productoActual();
-  if (!it || (!it.precio && !it.venta && !it.comentario)) {
+  if (!it) {
     el.classList.add("hidden");
     el.textContent = "";
     return;
@@ -2926,6 +2950,7 @@ function _mostrarPrecioProducto() {
   const partes = [];
   if (it.precio) partes.push(`Growi cobra ${_fmtPorCantidad(it.precio.costo, it.precio.cantidad)}`);
   else if (it.comentario) partes.push("Growi no cobra este producto");
+  else partes.push("sin precio en Growi: lo valora un administrador y no suma al total");
   if (it.venta) partes.push(`precio de lista ${_fmtPorCantidad(it.venta.precio, it.venta.cantidad)}`);
   el.textContent = "💲 " + partes.join(" · ");
   el.classList.remove("hidden");
@@ -2949,7 +2974,7 @@ function abrirListaPrecios() {
           <tbody>${g.items.map(it => `
             <tr>
               <td>${escapeHtml(it.nombre)}</td>
-              <td>${it.precio ? _fmtPorCantidad(it.precio.costo, it.precio.cantidad) : (it.comentario ? "sin costo" : "—")}</td>
+              <td>${it.precio ? _fmtPorCantidad(it.precio.costo, it.precio.cantidad) : (it.comentario ? "sin costo" : '<span title="Lo valora un administrador y no suma al total">sin precio</span>')}</td>
               <td>${it.venta ? _fmtPorCantidad(it.venta.precio, it.venta.cantidad) : "—"}</td>
               <td>${it.cantmin || it.cantmax ? `${(it.cantmin ?? "—").toLocaleString("es-AR")} – ${(it.cantmax ?? "—").toLocaleString("es-AR")}` : "—"}</td>
             </tr>`).join("")}
@@ -3133,7 +3158,10 @@ async function _fetchCosto() {
     _lastCosto = data.costoTrafico != null ? parseFloat(data.costoTrafico) : null;
 
     // Mostrar costo en el campo readonly
-    if (costoField && data.costoTrafico != null) {
+    if (data.sin_precio) {
+      _lastCosto = 0;
+      if (costoField) costoField.value = "sin precio";
+    } else if (costoField && data.costoTrafico != null) {
       const costo = parseFloat(data.costoTrafico);
       costoField.value = costo === 0 ? "$0.00" : `$${costo.toFixed(4)}`;
     }
@@ -3201,9 +3229,13 @@ function _productoEsComentariosObs() {
 // comentario, sin las vacías, recortando solo lo que recorta el trim() de PHP.
 // Si contáramos distinto, acá se vería bien y el CRM rebotaría la orden.
 function _lineasComentariosObs(texto) {
+  // Mismo criterio que common/ordenes.py (a_formato_api), que es lo que va al
+  // CRM y lo que se cobra: un comentario por renglón, sin los vacíos (también
+  // los que solo tienen espacios raros, como el no-break space de un copy-paste)
+  // ni los encabezados "mujeres:"/"hombres:", que no son comentarios.
   return String(texto || "").replace(/\r\n?/g, "\n").split("\n")
-    .map(l => l.replace(/^[ \t\n\r\0\x0B]+|[ \t\n\r\0\x0B]+$/g, ""))
-    .filter(l => l !== "");
+    .map(l => l.trim())
+    .filter(l => l !== "" && !["mujeres:", "hombres:"].includes(l.toLowerCase()));
 }
 
 // Generados que todavía no salieron por ningún lado: ni elegidos en un paso
@@ -4109,6 +4141,11 @@ function agregarOrden() {
   _avisoDuplicado(null);
 
   const isSplit = cuando === "split3" || cuando === "split5";
+  // El costo se calcula ACÁ, con la cantidad final (ya ajustada al rango) y
+  // la tarifa de Growi, que es lineal: es exactamente lo que cobra el CRM. El
+  // _lastCosto de la cotización podía ser de otra cantidad (el ajuste al rango
+  // de recién, o una cotización que no volvió antes del click).
+  const costoOrden = _costoConTarifa(_productoActual(), cantidad) ?? _lastCosto;
   const base = {
     redsocial: document.getElementById("rs-selected-label")?.textContent || "Instagram",
     redsocialId: rsSelect.value,
@@ -4138,7 +4175,7 @@ function agregarOrden() {
         ...base,
         id: Date.now() + i,
         cantidad: partes[i],
-        costo: _lastCosto ? _lastCosto * (partes[i] / cantidad) : _lastCosto,
+        costo: costoOrden != null ? costoOrden * (partes[i] / cantidad) : costoOrden,
         cuando: "programar",
         cuandoLabel: d.toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }),
         fechaProgramada,
@@ -4156,7 +4193,7 @@ function agregarOrden() {
       ...base,
       id: Date.now(),
       cantidad,
-      costo: _lastCosto,
+      costo: costoOrden,
       cuando,
       cuandoLabel,
       fechaProgramada: fechaProgCand,
@@ -4446,7 +4483,11 @@ function renderResultado(data, nComentarios, nTrafico) {
   // Los encabezados hombres:/mujeres: no son comentarios: no se cuentan ni se listan.
   const publicados = comentariosParaPublicar.filter(c => !generoDeHeader(c));
 
-  const enviadas = nComentarios + nTrafico;
+  // Lo que le llegó al CRM, según el backend: un comentario con bloques de
+  // género son varias órdenes en Growi. Sin el dato (backend viejo) se cuentan
+  // las tarjetas, como antes.
+  const enviadas = (rc && rc.enviadas != null ? rc.enviadas : nComentarios)
+                 + (rt && rt.enviadas != null ? rt.enviadas : nTrafico);
   const insertadas = insCom + insTra;
   // Órdenes que el CRM descartó A PROPÓSITO por duplicadas (mismo link +
   // producto + RRSS dentro de 20 minutos, cód. DUP_20M). NO son órdenes
@@ -4454,9 +4495,19 @@ function renderResultado(data, nComentarios, nTrafico) {
   // trabajo. Contarlas como faltantes mandaba al vendedor a buscar en el CRM
   // una orden que nunca tuvo que existir, y —peor— a rearmarla a mano, que es
   // exactamente el duplicado que el CRM acababa de evitar.
-  const duplicadas = _contarDuplicadas([...((rc && rc.warnings) || []),
-                                        ...((rt && rt.warnings) || [])]);
-  const gastado = ordenes.reduce((s, o) => s + (o.costo || 0), 0);
+  // El CRM nuevo informa cuántas descartó por duplicadas; los avisos con
+  // "duplicad" quedan para respuestas viejas que no traen el número.
+  const dupDe = r => (r && r.duplicadas != null) ? (r.duplicadas || 0)
+                                                : _contarDuplicadas((r && r.warnings) || []);
+  const duplicadas = dupDe(rc) + dupDe(rt);
+  // Solo lo que entró: si una mitad (comentarios o tráfico) no salió, su costo
+  // no se descontó de la campaña y no puede figurar como gastado.
+  const entroCom = !!(rc && rc.ok);
+  const entroTra = !!(rt && !rt.error && !(rt.errors && rt.errors.length));
+  const gastado = ordenes.reduce((s, o) => {
+    const entro = o.tipo === "comentarios" ? entroCom : entroTra;
+    return s + (entro ? (parseFloat(o.costo) || 0) : 0);
+  }, 0);
   // Programadas: las que no salen ya. Es lo primero que pregunta el vendedor.
   const programadas = ordenes.filter(o => o.cuando !== "ahora").length;
 
