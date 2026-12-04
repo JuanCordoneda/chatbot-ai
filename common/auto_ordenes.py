@@ -174,6 +174,89 @@ def ordenes_de_comentarios(lineas: list, objetivos: dict, client_gender, url: st
     return ordenes
 
 
+# ── Comentarios de panel (Comments 1759 JAP) ──────────────────────────────────
+# Pedido de Facu (dic-26): que el paquete por post incluya comentarios por el
+# producto de PANEL del CRM. Sus textos son los generados que sobraron después
+# de verificados y comunes (_comentariosSinUsar en app.js); la cantidad la
+# sortea el backend por post junto con los otros objetivos (`objetivos.panel`).
+
+PROD_PANEL_DEFECTO = 162      # Comments 1759 JAP
+
+
+def producto_de_panel(catalogo: list, prod_id=None):
+    """El producto de panel del paquete (_productoDePanel en app.js): el elegido
+    en la ficha si sigue en el catálogo; si no, el 1759; si no, el primero de
+    panel que haya. None si el catálogo no tiene ninguno."""
+    de_panel = [p for p in (catalogo or [])
+                if p.get("comentarios_en_observacion") and not p.get("escomentario")]
+    for pid in (prod_id, PROD_PANEL_DEFECTO):
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            continue
+        p = next((x for x in de_panel if x.get("id") == pid), None)
+        if p:
+            return p
+    return de_panel[0] if de_panel else None
+
+
+def sobrantes(lineas: list, ordenes_coms: list) -> list:
+    """Los generados que no fueron a ninguna orden de comentarios, sin
+    encabezados ni repetidos (_comentariosSinUsar en app.js)."""
+    usados = {_norm(c) for o in (ordenes_coms or []) for c in (o.get("comentarios") or [])}
+    out, vistos = [], set()
+    for linea in lineas or []:
+        if genero_de_header(linea):
+            continue
+        texto = " ".join(str(linea or "").split())
+        clave = _norm(texto)
+        if not texto or clave in usados or clave in vistos:
+            continue
+        vistos.add(clave)
+        out.append(texto)
+    return out
+
+
+def orden_de_panel(libres: list, objetivos: dict, panel_cfg: dict, catalogo: list,
+                   url: str, rng=random):
+    """La orden de comentarios de panel del post, en forma de CRM vieja (la
+    misma que las de rangos), o None si no corresponde o no hay textos.
+
+    Si sobraron menos que el objetivo, va con los que haya: mejor 8 comentarios
+    que ninguno, y el vendedor lo ve en la aprobación."""
+    try:
+        n = max(0, int((objetivos or {}).get("panel") or 0))
+    except (TypeError, ValueError):
+        n = 0
+    prod = producto_de_panel(catalogo, (panel_cfg or {}).get("prod_id"))
+    if not n or not prod or not libres:
+        return None
+    lista = list(libres)
+    rng.shuffle(lista)
+    lista = lista[:n]
+    return {
+        "redsocial_id": "1",
+        "redsocial": "Instagram",
+        "producto_id": prod.get("id"),
+        "prod": prod.get("nombre"),
+        "demora": " - ",
+        "url": url,
+        "costo": 0,
+        "obs": "\n".join(lista),
+        "cant_inicial": str(len(lista)),
+        "cantidad": str(len(lista)),
+        "programado": 0,
+        "fecha_programada": None,
+        # La lista también va aparte: es lo que manda el CRM nuevo (ver
+        # a_formato_api) y lo que muestra la página de aprobación.
+        "comentarios": lista,
+        "_tipo": "panel",
+        "_flojo": False,
+        "_parte": None,
+        "_faltan": max(0, n - len(lista)),
+    }
+
+
 # ── Tráfico desde los rangos de la ficha ──────────────────────────────────────
 
 def tipo_producto(nombre: str):

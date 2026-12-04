@@ -2830,6 +2830,7 @@ async function irAOrdenes() {
     // porque necesita el catálogo para resolver el producto de cada tipo.
     if (ovTexto) ovTexto.textContent = "Armando órdenes de tráfico...";
     await _precrearOrdenesDeRangos();
+    _precrearOrdenDePanel();
     renderOrdenes();
     _logOrdenes("pantalla de órdenes");
     prepararVentaPicker();
@@ -3776,6 +3777,75 @@ function _fmtFechaCrm(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+// ── Comentarios de panel del paquete (Comments 1759 JAP) ─────────────────────
+// Pedido de Facu (dic-26): el paquete por post del cliente puede incluir N
+// comentarios por un producto de PANEL. N lo sortea el backend junto con los
+// otros objetivos (`objetivos.panel`, ya sumado a lo que se le pide a la IA) y
+// los textos son los generados que sobraron de verificados, comunes, Telegram
+// y WhatsApp. El agente automático hace lo mismo en common/auto_ordenes.py
+// (orden_de_panel): si cambia una regla acá, cambiarla también allá.
+const PROD_PANEL_DEFECTO = 162;   // Comments 1759 JAP
+
+// El producto de panel del paquete: el elegido en la ficha, si no el 1759, si
+// no el primero de panel del catálogo (producto_de_panel en auto_ordenes.py).
+function _productoDePanel(grupos, prodId) {
+  const dePanel = grupos.flatMap(g => g.items).filter(it => it.obscoment);
+  for (const id of [prodId, PROD_PANEL_DEFECTO]) {
+    const p = id != null && id !== "" ? dePanel.find(it => String(it.id) === String(id)) : null;
+    if (p) return p;
+  }
+  return dePanel[0] || null;
+}
+
+function _precrearOrdenDePanel() {
+  // Se rearma cada vez que se entra al paso de órdenes: los sobrantes dependen
+  // de lo que se eligió en los pasos de comentarios, y si el vendedor volvió a
+  // cambiar la selección la lista vieja ya no corresponde.
+  ordenes = ordenes.filter(o => !o.panelAuto);
+  const n = parseInt((window._clientObjetivos || {}).panel) || 0;
+  if (n <= 0) return;
+  const rsId = document.getElementById("orden-redsocial").value;
+  const cfg = ((window._clientRanges || {}).comentarios || {}).panel || {};
+  const prod = _productoDePanel(_productosCache[rsId] || [], cfg.prod_id);
+  if (!prod) {
+    console.warn("[panel] el catálogo no tiene ningún producto de comentarios de panel");
+    return;
+  }
+  // Ya hay una cargada a mano (o la automática editada, que al guardarse
+  // queda como manual): no se arma otra encima.
+  if (ordenes.some(o => String(o.productoId) === String(prod.id) && o.comentariosObs)) return;
+  const libres = _comentariosSinUsar();
+  for (let i = libres.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [libres[i], libres[j]] = [libres[j], libres[i]];
+  }
+  const tope = Math.min(n, prod.cantmax || n);
+  const lista = libres.slice(0, tope);
+  if (!lista.length || (prod.cantmin && lista.length < prod.cantmin)) {
+    console.warn(`[panel] no sobraron comentarios para ${prod.nombre} (hacían falta ${n})`);
+    return;
+  }
+  ordenes.push({
+    id: Date.now() + 5000,
+    redsocial: _currentNombreRed || "Instagram",
+    redsocialId: rsId,
+    productoId: prod.id,
+    productoNombre: prod.nombre,
+    cantidad: lista.length,
+    link: currentUrl,
+    cuando: "ahora",
+    cuandoLabel: "Ahora",
+    fechaProgramada: "",
+    obs: lista.join("\n"),
+    comentariosObs: lista,
+    tipo: "normal",
+    panelAuto: true,
+    rangoKey: `panel|${prod.id}`,
+    ...(lista.length < n ? { panelFaltan: n - lista.length } : {}),
+    costo: _costoConTarifa(prod, lista.length),
+  });
+}
+
 async function _precrearOrdenesDeRangos() {
   const ranges = window._clientRanges || {};
   const rsId = document.getElementById("orden-redsocial").value;
@@ -4364,6 +4434,7 @@ function renderOrdenes() {
           ${o.tipo === "comentarios" ? `<span class="orden-card-pill orden-card-pill--green">✓ Comentarios IA</span>` : ""}
           ${o.rangoKey ? `<span class="orden-card-pill orden-card-pill--auto" title="Cantidad al azar dentro del rango configurado">🎲 Automática</span>` : ""}
           ${o.flojo ? `<span class="orden-card-pill orden-card-pill--split" title="A este post le tocó salir por debajo del rango, a propósito: así el perfil no mantiene siempre la misma media">📉 Post flojo</span>` : ""}
+          ${o.panelFaltan ? `<span class="orden-card-pill orden-card-pill--split" title="El paquete pide más, pero no sobraron más comentarios generados. Se pueden generar más y editar la orden.">⚠ faltaron ${o.panelFaltan}</span>` : ""}
         </div>
         <div class="orden-card-link">${escapeHtml(o.link)}</div>
         ${o.comentariosObs

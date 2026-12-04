@@ -62,7 +62,7 @@
       {% endfor %}
       {% for x in o.trafico or [] %}
       <div class="ap-orden">
-        <span>{{ '{:,}'.format(x.cantidad|int).replace(',', '.') }} {{ x.prod }}{% if x._parte %} <small>(parte {{ x._parte }})</small>{% endif %}{% if x._flojo %} <small>📉 post flojo</small>{% endif %}</span>
+        <span>{{ '{:,}'.format(x.cantidad|int).replace(',', '.') }} {{ x.prod }}{% if x._parte %} <small>(parte {{ x._parte }})</small>{% endif %}{% if x._flojo %} <small>📉 post flojo</small>{% endif %}{% if x._faltan %} <small>(faltaron {{ x._faltan }}: no sobraron más comentarios)</small>{% endif %}</span>
         <small>{{ x.fecha_programada or 'ahora' }}{% if x.costo %} · ${{ '%.2f'|format(x.costo) }}{% endif %}</small>
       </div>
       {% endfor %}
@@ -85,6 +85,14 @@
       </ul>
     </section>
     {% endfor %}
+    {% for x in o.trafico or [] %}{% if x._tipo == 'panel' %}
+    <section class="ap-card">
+      <h2>{{ x.prod }}</h2>
+      <ul class="ap-coms">
+        {% for c in x.comentarios %}<li>{{ c }}</li>{% endfor %}
+      </ul>
+    </section>
+    {% endif %}{% endfor %}
     {% endif %}
 
     <p class="ap-msg" id="msg"></p>

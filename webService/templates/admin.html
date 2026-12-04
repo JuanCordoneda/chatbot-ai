@@ -503,6 +503,9 @@
       transition: border-color .13s, box-shadow .13s; }
     .ax-com-card input:focus { outline: none; border-color: var(--yellow); box-shadow: 0 0 0 3px var(--yellow-lo); }
     .ax-com-tag { font-size: .84rem; font-weight: 700; }
+    .ax-com-prod { background: var(--surface2); border: 1px solid var(--border2); color: var(--text);
+      border-radius: 9px; padding: 8px 10px; font-family: var(--font); font-size: .82rem; width: 100%; }
+    .ax-com-prod:focus { outline: none; border-color: var(--yellow); box-shadow: 0 0 0 3px var(--yellow-lo); }
     .ax-com-tag--v  { color: #34c759; }
     .ax-com-tag--nv { color: var(--muted); }
 
@@ -1637,6 +1640,20 @@
               </span>
               <span class="ax-com-modo">✂ en 2 tandas · tope 80 por día</span>
             </div>
+            <!-- Comentarios de panel (Comments 1759 JAP): salen de los generados
+                 que sobran después de verificados y comunes. -->
+            <div class="ax-com-card ax-com-card--panel">
+              <span class="ax-com-tag ax-com-tag--panel">🧩 Panel</span>
+              <span class="ax-com-nums">
+                <input type="number" min="0" max="60" id="com-panel-min" class="ax-com-min" placeholder="mín" aria-label="Mínimo de comentarios de panel" oninput="revisarComentarios()" />
+                <span class="ax-range-dash">–</span>
+                <input type="number" min="0" max="60" id="com-panel-max" class="ax-com-max" placeholder="máx" aria-label="Máximo de comentarios de panel" oninput="revisarComentarios()" />
+              </span>
+              <select id="com-panel-prod" class="ax-com-prod" aria-label="Producto de panel" onchange="revisarComentarios()">
+                <option value="162" data-nombre="Comments 1759 JAP">Comments 1759 JAP</option>
+              </select>
+              <span class="ax-com-modo">⚡ ahora, con los generados que sobran · tope 60</span>
+            </div>
             <div class="ax-fe" id="com-fe"></div>
           </div>
           <div class="ax-help">
@@ -1992,7 +2009,7 @@
        reemplazan a un error que hay que oír ya. -->
   <div class="ax-toast" id="toast" role="status" aria-live="assertive" aria-atomic="true"></div>
   <script src="/static/header-menu.js?v=1785802900"></script>
-  <script src="/static/admin.js?v=1791400000"></script>
+  <script src="/static/admin.js?v=1796700000"></script>
   <script src="/static/sesion.js?v=1786900000"></script>
 </body>
 </html>

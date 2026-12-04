@@ -141,11 +141,16 @@ def _norm_bajon(b):
 # `ranges` pero NO es un _RANGE_KEYS: los comentarios no generan una orden
 # precreada (salen de los que el vendedor elige en la lista), acá solo se fija
 # cuántos de cada tipo hay que seleccionar.
-_COMENTARIO_KEYS = ("verificados", "comunes")
+# `panel` es la excepción: comentarios por un producto de PANEL del CRM (Comments
+# 1759 JAP por defecto, pedido de Facu dic-26), que salen de los generados que
+# sobraron después de verificados y comunes. Lleva además qué producto usar.
+_COMENTARIO_KEYS = ("verificados", "comunes", "panel")
 
 # Los comunes se parten en dos tandas de 40 (mañana/tarde), así que 80 por día
 # es el techo real: dejar configurar más sería prometer algo que no se manda.
-_COMENTARIOS_TOPE = {"comunes": 80}
+# Panel: los textos se generan con IA en la misma tanda, y la tanda tiene un
+# techo; más de 60 no se llegan a generar con calidad junto con el resto.
+_COMENTARIOS_TOPE = {"comunes": 80, "panel": 60}
 
 
 def _norm_comentarios(c):
@@ -174,6 +179,9 @@ def _norm_comentarios(c):
         if tope:
             mn, mx = min(mn, tope), min(mx, tope)
         out[k] = {"min": mn, "max": mx}
+        if k == "panel" and str(e.get("prod_id") or "").strip().isdigit():
+            out[k]["prod_id"] = str(e["prod_id"]).strip()
+            out[k]["prod_nombre"] = str(e.get("prod_nombre") or "").strip()[:80]
     return out or None
 
 

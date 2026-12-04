@@ -4352,6 +4352,19 @@ def _agente_armar(post, job, ag):
         ordenes["trafico"] = _auto.ordenes_de_rangos(
             meta.get("ranges") or {}, catalogo, usadas, url, ahora,
             bajon=meta.get("bajon"))
+        # Comentarios de panel (1759 JAP): con los generados que sobraron
+        # después de verificados y comunes. Van con el tráfico porque en el CRM
+        # son un producto de tráfico más (con su costo).
+        panel = _auto.orden_de_panel(
+            _auto.sobrantes(job.get("comentarios") or [], ordenes["comentarios"]),
+            meta.get("objetivos") or {},
+            ((meta.get("ranges") or {}).get("comentarios") or {}).get("panel"),
+            catalogo, url)
+        if panel:
+            ordenes["trafico"].append(panel)
+            if panel["_faltan"]:
+                print(f"[agente] @{cliente_ig}: panel con {panel['cantidad']} comentarios, "
+                      f"faltaron {panel['_faltan']} (no sobraron más)", flush=True)
         costo = 0.0
         for o in ordenes["trafico"]:
             try:

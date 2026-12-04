@@ -1098,6 +1098,12 @@ async function cargarCalidades() {
       for (const p of items || []) {
         const t = _tipoProducto(p.label);
         if (t && out[t]) out[t].push({ id: String(p.id), nombre: p.label });
+        if (p.obscoment && !p.comentario) {
+          (_prodsPanel = _prodsPanel || []).push({
+            id: String(p.id), nombre: p.label,
+            precio: p.precio ? `$${Number(p.precio.costo).toLocaleString("es-AR", { maximumFractionDigits: 3 })} c/${Number(p.precio.cantidad).toLocaleString("es-AR")}` : "",
+          });
+        }
       }
     }
   } catch (e) {
@@ -1341,30 +1347,68 @@ function revisarRangos() {
 }
 
 // ── Comentarios por post ─────────────────────────────────────────────────────
-// Cuántos comentarios de cada tipo manda este cliente. No es un RANGE_KEY: no
-// precrea ninguna orden, solo autocompleta los dos casilleros de la herramienta.
-// Tope de comunes: salen en dos tandas de 40 (espeja _COMENTARIOS_TOPE del backend).
-const COM_TOPE = { verificados: null, comunes: 80 };
+// Cuántos comentarios de cada tipo manda este cliente. Verificados y comunes no
+// son RANGE_KEYS: no precrean ninguna orden, solo autocompletan los casilleros
+// de la herramienta. Panel (Comments 1759 JAP, pedido de Facu dic-26) SÍ
+// precrea la suya, con los generados que sobran (_precrearOrdenDePanel).
+// Topes: espejan _COMENTARIOS_TOPE del backend.
+const COM_TOPE = { verificados: null, comunes: 80, panel: 60 };
+const COM_KEYS = ["verificados", "comunes", "panel"];
+const PANEL_DEFECTO = "162";   // Comments 1759 JAP
 
 const _comEl = (tipo, cual) =>
-  document.getElementById(`com-${tipo === "verificados" ? "verif" : "comunes"}-${cual}`);
+  document.getElementById(`com-${{ verificados: "verif", comunes: "comunes", panel: "panel" }[tipo]}-${cual}`);
 
 function leerComentariosDOM() {
   const out = {};
-  for (const k of ["verificados", "comunes"]) {
+  for (const k of COM_KEYS) {
     out[k] = { min: _comEl(k, "min").value, max: _comEl(k, "max").value };
+  }
+  const sel = _comEl("panel", "prod");
+  if (sel && sel.value) {
+    out.panel.prod_id = sel.value;
+    out.panel.prod_nombre = sel.options[sel.selectedIndex]?.dataset.nombre || "";
   }
   return out;
 }
 
+// Productos de panel del CRM (los que llevan los comentarios como lista). Se
+// llenan cuando llega el catálogo; mientras tanto queda el 1759 por defecto.
+let _prodsPanel = null;
+let _turnoPanel = 0;
+
+function _pintarProductosPanel(elegido) {
+  const sel = _comEl("panel", "prod");
+  if (!sel) return;
+  const prods = _prodsPanel || [];
+  // Siempre con un valor concreto (el 1759 por defecto): si quedara vacío y
+  // después llegara el catálogo, el formulario se vería "con cambios sin
+  // guardar" sin que nadie haya tocado nada.
+  const actual = String(elegido || sel.value || PANEL_DEFECTO);
+  if (!prods.length) {
+    sel.innerHTML = `<option value="${esc(actual)}" data-nombre="">${actual !== PANEL_DEFECTO ? "Producto #" + esc(actual) : "Comments 1759 JAP"}</option>`;
+    return;
+  }
+  sel.innerHTML = prods.map(p =>
+    `<option value="${esc(p.id)}" data-nombre="${esc(p.nombre)}">${esc(p.nombre)}${p.precio ? ` · ${esc(p.precio)}` : ""}</option>`).join("");
+  sel.value = prods.some(p => p.id === actual) ? actual
+            : prods.some(p => p.id === PANEL_DEFECTO) ? PANEL_DEFECTO : prods[0].id;
+}
+
 function renderComentarios(com) {
   const c = com || {};
-  for (const k of ["verificados", "comunes"]) {
+  for (const k of COM_KEYS) {
     const e = c[k] || {};
     _comEl(k, "min").value = e.min ?? "";
     _comEl(k, "max").value = e.max ?? "";
   }
+  // Explícito, no el valor que haya quedado del cliente abierto antes.
+  const prodPanel = (c.panel || {}).prod_id || PANEL_DEFECTO;
+  const turno = ++_turnoPanel;
+  _pintarProductosPanel(prodPanel);
   revisarComentarios();
+  // Si mientras llega el catálogo se abrió otro cliente, no se le pisa el suyo.
+  if (!_prodsPanel) cargarCalidades().then(() => { if (turno === _turnoPanel) _pintarProductosPanel(prodPanel); });
 }
 
 // Valida las dos filas y actualiza el resumen. Devuelve false si algo impide guardar.
@@ -1373,7 +1417,7 @@ function revisarComentarios() {
   if (!fe) return true;
   let msg = "";
   const partes = [];
-  for (const k of ["verificados", "comunes"]) {
+  for (const k of COM_KEYS) {
     const min = _comEl(k, "min"), max = _comEl(k, "max");
     const tieneMin = min.value !== "", tieneMax = max.value !== "";
     let malo = "";
@@ -1382,7 +1426,9 @@ function revisarComentarios() {
     } else if (tieneMin && parseInt(min.value) > parseInt(max.value)) {
       malo = "El mínimo es mayor que el máximo.";
     } else if (tieneMin && COM_TOPE[k] && parseInt(max.value) > COM_TOPE[k]) {
-      malo = `Los comunes salen en dos tandas de 40: el tope es ${COM_TOPE[k]} por día.`;
+      malo = k === "panel"
+        ? `Los de panel salen de los comentarios generados que sobran: el tope es ${COM_TOPE[k]} por post.`
+        : `Los comunes salen en dos tandas de 40: el tope es ${COM_TOPE[k]} por día.`;
     }
     min.classList.toggle("ax-bad", !!malo);
     max.classList.toggle("ax-bad", !!malo);
@@ -1390,8 +1436,8 @@ function revisarComentarios() {
     // 0-0 no es un rango a autocompletar: es "este cliente no manda ese tipo".
     if (!malo && tieneMin)
       partes.push(parseInt(max.value) === 0
-        ? `sin ${k}`
-        : `${min.value}–${max.value} ${k}`);
+        ? `sin ${k === "panel" ? "panel" : k}`
+        : `${min.value}–${max.value} ${k === "panel" ? "de panel" : k}`);
   }
   fe.textContent = msg;
   fe.classList.toggle("ax-on", !!msg);
@@ -1806,7 +1852,13 @@ async function saveClient() {
   // pero como clave propia — el backend no lo mete en el loop de productos.
   const comentarios = {};
   for (const [k, e] of Object.entries(leerComentariosDOM())) {
-    if (e.min !== "" && e.max !== "") comentarios[k] = { min: parseInt(e.min), max: parseInt(e.max) };
+    if (e.min !== "" && e.max !== "") {
+      comentarios[k] = { min: parseInt(e.min), max: parseInt(e.max) };
+      if (k === "panel" && e.prod_id) {
+        comentarios[k].prod_id = e.prod_id;
+        comentarios[k].prod_nombre = e.prod_nombre;
+      }
+    }
   }
   if (Object.keys(comentarios).length) ranges.comentarios = comentarios;
   const bajon = leerBajonDOM();

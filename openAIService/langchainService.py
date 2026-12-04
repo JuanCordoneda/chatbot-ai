@@ -119,7 +119,9 @@ def _objetivos_comentarios(ranges: dict) -> dict:
     """
     com = (ranges or {}).get("comentarios") or {}
     objetivos = {}
-    for k in ("verificados", "comunes"):
+    # "panel": cuántos van por el producto de panel (1759 JAP). Salen de los
+    # generados que sobran, así que también hay que contarlos al pedirle a la IA.
+    for k in ("verificados", "comunes", "panel"):
         entrada = com.get(k) or {}
         try:
             mn, mx = int(entrada.get("min")), int(entrada.get("max"))
@@ -165,6 +167,13 @@ def _sin_comentarios(ranges: dict) -> bool:
     com = (ranges or {}).get("comentarios") or {}
     if not all(isinstance(com.get(k), dict) for k in ("verificados", "comunes")):
         return False
+    # Con comentarios de panel en el paquete SÍ hay que generar: sus textos
+    # salen de la misma tanda de la IA.
+    try:
+        if int(((com.get("panel") or {}).get("max")) or 0) > 0:
+            return False
+    except (TypeError, ValueError):
+        pass
     try:
         return all(int(com[k].get("max") or 0) == 0 for k in ("verificados", "comunes"))
     except (TypeError, ValueError):
@@ -190,9 +199,17 @@ def _cantidad_a_pedir(objetivos: dict) -> int:
             total += int((objetivos or {}).get(k) or 0)
         except (TypeError, ValueError):
             continue
+    # Los de panel (1759 JAP) salen de lo que sobra de la tanda: se suman al
+    # pedido y al tope, para que el panel no se quede sin textos justo en el
+    # cliente que más publica.
+    try:
+        panel = max(0, int((objetivos or {}).get("panel") or 0))
+    except (TypeError, ValueError):
+        panel = 0
+    total += panel
     if total <= 0:
         return 0
-    return max(_MIN_PEDIDO, min(_MAX_PEDIDO, round(total * _RESERVA_COMENTARIOS)))
+    return max(_MIN_PEDIDO, min(_MAX_PEDIDO + panel, round(total * _RESERVA_COMENTARIOS)))
 
 
 def _completar_tanda_keyword(comentarios: list[str], repeticiones: int) -> list[str]:

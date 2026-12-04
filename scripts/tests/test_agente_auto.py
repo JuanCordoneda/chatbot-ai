@@ -163,7 +163,8 @@ with db.session_scope() as s:
                         status="active", ranges={
                             "likes": [{"min": 300, "max": 400}],
                             "comentarios": {"verificados": {"min": 3, "max": 3},
-                                            "comunes": {"min": 6, "max": 6}}}))
+                                            "comunes": {"min": 6, "max": 6},
+                                            "panel": {"min": 2, "max": 2}}}))
     s.add(models.Client(account_id=ACC, ig_username="pausado", display_name="P", prompt="x",
                         status="paused"))
 
@@ -223,7 +224,7 @@ def generar(url, account_id):
     GENERADOS.append(url)
     return {"done": True, "comentarios": ["mujeres:"] + [f"c{i}" for i in range(12)],
             "meta": {"owner_username": "cliente1", "gender": None, "sin_comentarios": False,
-                     "objetivos": {"verificados": 3, "comunes": 6}, "bajon": None,
+                     "objetivos": {"verificados": 3, "comunes": 6, "panel": 2}, "bajon": None,
                      "ranges": repo.get_client_by_ig_username("cliente1", ACC)["ranges"]}}
 
 
@@ -246,9 +247,14 @@ check("el post nuevo se genera una sola vez", GENERADOS == ["https://www.instagr
 post = repo.get_auto_post(token=repo.list_auto_posts(ACC)[0]["token"])
 check("queda pendiente con vencimiento", post["estado"] == "pendiente" and post["vence_at"])
 o = post["ordenes"]
-check("arma 94 + dos tandas de 95 + likes", [x["productoId"] for x in o["comentarios"]] == [94, 95, 95]
-      and [x["prod"] for x in o["trafico"]] == ["Likes"], o)
-check("cotiza el tráfico", abs(post["costo"] - COSTO) < 1e-9, post["costo"])
+check("arma 94 + dos tandas de 95 + likes + panel", [x["productoId"] for x in o["comentarios"]] == [94, 95, 95]
+      and [x["prod"] for x in o["trafico"]] == ["Likes", "Comments 1759 JAP"], o)
+_pan = o["trafico"][-1] if o["trafico"] else {}
+_elegidos = {c for x in o["comentarios"] for c in x["comentarios"]}
+check("el panel lleva 2 de los 3 que sobraron (12 − 3 − 6)",
+      _pan.get("cantidad") == "2" and len(_pan.get("comentarios") or []) == 2
+      and not (set(_pan.get("comentarios") or []) & _elegidos), _pan)
+check("cotiza el tráfico (likes + panel)", abs(post["costo"] - 2 * COSTO) < 1e-9, post["costo"])
 check("avisa al chat del vendedor con el link",
       AVISOS and AVISOS[-1][0] == "999" and f"/agente/p/{post['token']}" in AVISOS[-1][1],
       AVISOS[-1:] if AVISOS else "sin aviso")
@@ -266,6 +272,10 @@ check("comentarios y tráfico, cada uno su envío, con la campaña",
 generos = {o.get("cuentas_genero") for o in ENVIADO[0]["ordenes"]}
 check("comentarios mixtos van sin género", generos == {None}, generos)
 r = cli.post(f"/agente/p/{post['token']}/mandar")
+_panel_env = [x for x in ENVIADO[1]["ordenes"] if x["producto_id"] == 162] if len(ENVIADO) > 1 else []
+check("el panel llega a Growi como lista, con su cantidad",
+      len(_panel_env) == 1 and _panel_env[0]["cantidad"] == 2
+      and len(_panel_env[0]["comentarios"]) == 2 and "obs" not in _panel_env[0], _panel_env)
 check("un segundo OK no duplica", r.status_code == 409 and len(ENVIADO) == 2)
 usadas = repo.used_quantities(ACC, "cliente1", "likes")
 check("la cantidad de likes queda registrada para no repetirla",
