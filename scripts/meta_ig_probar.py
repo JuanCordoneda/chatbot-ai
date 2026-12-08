@@ -45,7 +45,7 @@ def main():
 
 def _clientes_de_facu():
     from common import repository as repo
-    cuenta = repo.get_account_by_crm_email("FRigonatto") or {}
+    cuenta = repo.get_account_by_crm_email("FRigonatto@growi.com") or {}
     return [c["ig_username"] for c in repo.list_clients(cuenta.get("id"))
             if c.get("status") == "active"] if cuenta.get("id") else []
 
