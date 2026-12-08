@@ -67,7 +67,8 @@ def _error(data, username):
 
 
 def _shortcode(permalink: str) -> str:
-    m = re.search(r"instagram\.com/(?:[^/]+/)?(?:p|reel|reels|tv)/([^/?#]+)", permalink or "")
+    # Los videos largos (LONGFORM_VIDEO) vienen como /video/<código>/.
+    m = re.search(r"instagram\.com/(?:[^/]+/)?(?:p|reel|reels|tv|video)/([^/?#]+)", permalink or "")
     return m.group(1) if m else ""
 
 

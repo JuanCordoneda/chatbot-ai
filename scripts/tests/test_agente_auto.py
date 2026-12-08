@@ -124,6 +124,8 @@ http = _MetaHttp({"business_discovery": {"media": {"data": [
      "media_type": "VIDEO", "media_product_type": "REELS"},
     {"permalink": "https://www.instagram.com/p/XyZ-2/", "timestamp": "2026-11-30T10:00:00+0000",
      "media_type": "CAROUSEL_ALBUM", "media_product_type": "FEED"},
+    {"permalink": "https://www.instagram.com/video/DgqtaUMn_KK/", "timestamp": "2026-12-08T13:01:38+0000",
+     "media_type": "VIDEO", "media_product_type": "LONGFORM_VIDEO"},
     {"permalink": None}]}, "id": "178"}})
 ps = meta_ig.ultimos_posts("@Cliente1", http=http)
 check("pide business_discovery del usuario en minúscula",
@@ -133,7 +135,9 @@ check("reel con su shortcode y fecha", ps[0] == {
     "shortcode": "DAbc_1", "url": "https://www.instagram.com/reel/DAbc_1/",
     "taken_at": datetime(2026, 12, 1, 18, tzinfo=timezone.utc).timestamp(), "es_video": True}, ps[0])
 check("carrusel como post, y sin permalink se saltea",
-      len(ps) == 2 and ps[1]["url"] == "https://www.instagram.com/p/XyZ-2/" and not ps[1]["es_video"])
+      len(ps) == 3 and ps[1]["url"] == "https://www.instagram.com/p/XyZ-2/" and not ps[1]["es_video"])
+check("video largo (/video/) también entra, como video",
+      ps[2]["shortcode"] == "DgqtaUMn_KK" and ps[2]["es_video"], ps[2:])
 for data, motivo in (
         ({"error": {"code": 110, "error_subcode": 2207013, "message": "Cannot be found"}}, "no_business"),
         ({"error": {"code": 190, "message": "Session has expired"}}, "token"),
