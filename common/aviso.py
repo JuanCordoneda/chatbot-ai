@@ -67,13 +67,23 @@ def hay_canal() -> bool:
     return hay_whatsapp() or hay_telegram()
 
 
+def _post_telegram(url: str, timeout: int, **kw):
+    """POST a la API del bot con un reintento: desde Railway, de vez en cuando
+    la primera conexión a api.telegram.org vuelve "connection reset" y el
+    segundo intento sale. Sin esto se perdía el aviso."""
+    try:
+        return requests.post(url, timeout=timeout, **kw)
+    except requests.ConnectionError:
+        return requests.post(url, timeout=timeout, **kw)
+
+
 def _por_telegram(texto: str, etiqueta: str, chat: str = "") -> bool:
     try:
-        r = requests.post(
+        r = _post_telegram(
             f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+            15,
             json={"chat_id": chat or TELEGRAM_CHAT, "text": texto,
                   "disable_web_page_preview": True},
-            timeout=15,
         )
         if r.status_code >= 300:
             print(f"[{etiqueta}] Telegram rechazó el aviso: "
@@ -161,8 +171,8 @@ def telegram_api(metodo: str, _timeout: int = 20, **params):
     if not TELEGRAM_TOKEN:
         return None
     try:
-        r = requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{metodo}",
-                          json=params, timeout=_timeout)
+        r = _post_telegram(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{metodo}",
+                           _timeout, json=params)
         d = r.json()
         if not d.get("ok"):
             print(f"[telegram] {metodo}: {d.get('description')}", flush=True)
