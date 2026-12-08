@@ -260,7 +260,7 @@ check("el panel lleva 2 de los 3 que sobraron (12 − 3 − 6)",
       and not (set(_pan.get("comentarios") or []) & _elegidos), _pan)
 check("cotiza el tráfico (likes + panel)", abs(post["costo"] - 2 * COSTO) < 1e-9, post["costo"])
 check("avisa al chat del vendedor con el link",
-      AVISOS and AVISOS[-1][0] == "999" and f"/agente/p/{post['token']}" in AVISOS[-1][1],
+      AVISOS and AVISOS[-1][0] == "999" and "@cliente1" in AVISOS[-1][1],
       AVISOS[-1:] if AVISOS else "sin aviso")
 check("nada salió al CRM todavía", ENVIADO == [])
 
@@ -337,6 +337,57 @@ FALLA_ENVIO = False
 r = cli.post(f"/agente/p/{p['token']}/mandar").get_json()
 check("el reintento manda solo el tráfico", r["estado"] == "enviado" and len(ENVIADO) == antes + 2
       and ENVIADO[-1]["ordenes"][0]["producto_id"] == 2, r)
+
+# ── 6b. Botones de Telegram ─────────────────────────────────────────────────
+print("botones de Telegram")
+TG = []
+
+
+def tg_api(metodo, _timeout=20, **p):
+    TG.append((metodo, p))
+    return {"ok": True}
+
+
+aviso.telegram_api = tg_api
+aviso.TELEGRAM_TOKEN = "x"
+aviso.TELEGRAM_CHAT = "777"          # el chat del admin
+repo.guardar_auto_agente(ACC, tg_chat_id=None)
+
+p = nuevo_post("BOTON1")
+repo.actualizar_auto_post(p["id"], vence_at=datetime.now(timezone.utc) + timedelta(minutes=20))
+envio = next((x for x in TG if x[0] == "sendMessage" and "BOTON1" in x[1]["text"]), None)
+check("sin Telegram propio, el aviso va al chat del admin", envio and envio[1]["chat_id"] == "777",
+      envio)
+teclado = (envio or [None, {}])[1].get("reply_markup", {}).get("inline_keyboard", [])
+check("con botones Mandar / Descartar y el link de la página",
+      [b["callback_data"] for b in teclado[0]] == [f"m:{p['id']}", f"d:{p['id']}"]
+      and f"/agente/p/{repo.get_auto_post(p['id'])['token']}" in teclado[1][0]["url"], teclado)
+
+
+def tocar(accion, post_id, chat):
+    web._agente_boton({"id": "cb", "data": f"{accion}:{post_id}",
+                       "message": {"chat": {"id": int(chat)}, "message_id": 5}})
+
+
+antes = len(ENVIADO)
+tocar("m", p["id"], "666")
+check("un chat que no es ni el vendedor ni el admin no puede mandar",
+      repo.get_auto_post(p["id"])["estado"] == "pendiente" and len(ENVIADO) == antes)
+tocar("m", p["id"], "777")
+check("✅ Mandar desde el chat del admin manda", repo.get_auto_post(p["id"])["estado"] == "enviado"
+      and len(ENVIADO) == antes + 2 and repo.get_auto_post(p["id"])["decidido_por"] == "telegram")
+check("y le saca los botones al mensaje", any(m == "editMessageReplyMarkup" for m, _ in TG))
+tocar("m", p["id"], "777")
+check("un segundo toque no duplica", len(ENVIADO) == antes + 2)
+
+repo.guardar_auto_agente(ACC, tg_chat_id="999")
+p = nuevo_post("BOTON2")
+repo.actualizar_auto_post(p["id"], vence_at=datetime.now(timezone.utc) + timedelta(minutes=20))
+envio = [x for x in TG if x[0] == "sendMessage" and "BOTON2" in x[1]["text"]][-1]
+check("con Telegram propio, el aviso va al del vendedor", envio[1]["chat_id"] == "999")
+tocar("d", p["id"], "999")
+check("❌ Descartar descarta sin mandar", repo.get_auto_post(p["id"])["estado"] == "descartado"
+      and len(ENVIADO) == antes + 2)
 
 # ── 7. Rescate ──────────────────────────────────────────────────────────────
 fila = repo.crear_auto_post(ACC, "cliente1", "COLGADO", "u", estado="enviando")

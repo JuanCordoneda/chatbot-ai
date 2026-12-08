@@ -154,13 +154,15 @@ def a_chat(chat_id: str, texto: str, etiqueta: str = "aviso") -> bool:
     return enviar(texto, etiqueta)
 
 
-def telegram_api(metodo: str, **params):
-    """Llamada cruda a la API del bot. Devuelve el `result` o None."""
+def telegram_api(metodo: str, _timeout: int = 20, **params):
+    """Llamada cruda a la API del bot. Devuelve el `result` o None.
+    `_timeout` es el del request HTTP: un getUpdates con long polling necesita
+    más que el `timeout` que se le pide a Telegram."""
     if not TELEGRAM_TOKEN:
         return None
     try:
         r = requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{metodo}",
-                          json=params, timeout=20)
+                          json=params, timeout=_timeout)
         d = r.json()
         if not d.get("ok"):
             print(f"[telegram] {metodo}: {d.get('description')}", flush=True)

@@ -4280,13 +4280,41 @@ def _refrescar_password_agente(account_id, password):
         print(f"[agente] no pude refrescar la contraseña guardada: {e!r}", flush=True)
 
 
-def _agente_avisar(account_id, texto):
+def _agente_chats(account_id):
+    """(chat al que se avisa, chats que pueden apretar los botones).
+
+    El aviso va al Telegram que vinculó la cuenta y, si no vinculó ninguno, al
+    chat del admin (TELEGRAM_ALERTA_CHAT_ID): así el arranque lo supervisa el
+    admin sin tocar nada. Los botones se aceptan de esos dos chats y de ningún
+    otro, aunque alguien reenvíe el mensaje."""
     from common import aviso
-    ag = _repo.get_auto_agente(account_id) if _repo is not None else None
-    chat = (ag or {}).get("tg_chat_id") or ""
-    if not chat:
-        texto = f"[agente · cuenta {account_id} sin Telegram vinculado]\n{texto}"
-    aviso.a_chat(chat, texto, etiqueta="agente")
+    ag = (_repo.get_auto_agente(account_id) if _repo is not None else None) or {}
+    propio = str(ag.get("tg_chat_id") or "").strip()
+    admin = str(aviso.TELEGRAM_CHAT or "").strip()
+    return (propio or admin), {c for c in (propio, admin) if c}
+
+
+def _agente_avisar(account_id, texto, post_id=None, link=None):
+    """Manda el aviso. Con `post_id` el mensaje lleva los botones Mandar /
+    Descartar (y `link`, el de la página con los comentarios)."""
+    from common import aviso
+    chat, _ = _agente_chats(account_id)
+    ag = (_repo.get_auto_agente(account_id) if _repo is not None else None) or {}
+    if not ag.get("tg_chat_id"):
+        texto = f"[cuenta {account_id}]\n{texto}"
+    if not (chat and aviso.TELEGRAM_TOKEN):
+        aviso.a_chat(chat, texto, etiqueta="agente")   # sin bot: queda en el log
+        return
+    params = {"chat_id": chat, "text": texto, "disable_web_page_preview": True}
+    if post_id:
+        fila = [{"text": "✅ Mandar", "callback_data": f"m:{post_id}"},
+                {"text": "❌ Descartar", "callback_data": f"d:{post_id}"}]
+        teclado = [fila]
+        if link:
+            teclado.append([{"text": "👀 Ver comentarios", "url": link}])
+        params["reply_markup"] = {"inline_keyboard": teclado}
+    if aviso.telegram_api("sendMessage", **params) is None:
+        print(f"[agente] no salió el aviso por Telegram: {texto[:200]}", flush=True)
 
 
 def _resumen_ordenes(ordenes):
@@ -4416,7 +4444,7 @@ def _agente_armar(post, job, ag):
         f"Costo tráfico: ${costo:.2f}"
         + (f" · campaña #{fondos.get('idventa')} (saldo ${float(saldo):.2f})"
            if saldo is not None else "")
-        + f"\n\n👉 Revisar y mandar: {link}\n({al_vencer})"))
+        + f"\n\n({al_vencer})"), post_id=post["id"], link=link)
 
 
 def _agente_procesar_post(post, cliente, ag):
@@ -4562,7 +4590,7 @@ def _agente_enviar(post, decidido_por):
                                error=error)
     link = f"{_url_base_publica()}/agente/p/{post['token']}"
     if todo_ok:
-        texto = (f"✅ Mandado ({'por vos' if decidido_por == 'vendedor' else 'solo, sin respuesta'}): "
+        texto = (f"✅ Mandado ({'por vos' if decidido_por in ('vendedor', 'telegram') else 'solo, sin respuesta'}): "
                  f"@{cliente_ig} {post['url']}\n"
                  + "\n".join(f"{n}: {r['detalle']}" for n, r in resultado.items()))
     elif estado == "revisar":
@@ -4612,32 +4640,91 @@ def _hay_bot_telegram():
     return bool(aviso.TELEGRAM_TOKEN)
 
 
-def _agente_vincular_telegram():
-    """Busca los /start <código> que mandaron los vendedores al bot de avisos.
-    Solo pregunta mientras haya algún código sin usar."""
+def _agente_telegram():
+    """Lo que le llega al bot: los /start <código> de vinculación y los toques
+    en los botones Mandar / Descartar. Long polling: espera hasta 20 s a que
+    pase algo, así un botón responde en segundos y no en la próxima vuelta."""
     from common import aviso
-    esperando = {a["tg_codigo"]: a["account_id"]
-                 for a in _repo.auto_agentes_esperando_telegram() if a["tg_codigo"]}
-    if not esperando:
-        return
-    params = {"timeout": 0, "allowed_updates": ["message"]}
+    if not aviso.TELEGRAM_TOKEN:
+        return False
+    params = {"timeout": 20, "allowed_updates": ["message", "callback_query"]}
     if _tg_offset["n"] is not None:
         params["offset"] = _tg_offset["n"]
-    for u in aviso.telegram_api("getUpdates", **params) or []:
+    for u in aviso.telegram_api("getUpdates", _timeout=35, **params) or []:
         _tg_offset["n"] = u["update_id"] + 1
-        msg = u.get("message") or {}
-        texto = (msg.get("text") or "").strip()
-        if not texto.startswith("/start "):
-            continue
-        codigo = texto.split(" ", 1)[1].strip()
-        acc = esperando.get(codigo)
-        if acc is None:
-            continue
-        chat = (msg.get("chat") or {}).get("id")
-        _repo.guardar_auto_agente(acc, tg_chat_id=str(chat), tg_codigo=None)
-        aviso.a_chat(str(chat), "✅ Listo: acá te van a llegar los posts nuevos de "
-                                "tus clientes para que des el OK.", etiqueta="agente")
-        print(f"[agente] cuenta {acc}: Telegram vinculado (chat {chat})", flush=True)
+        try:
+            if u.get("callback_query"):
+                _agente_boton(u["callback_query"])
+            elif u.get("message"):
+                _agente_vincular(u["message"])
+        except Exception as e:
+            print(f"[agente] no pude procesar un update de Telegram: {e!r}", flush=True)
+    return True
+
+
+def _agente_vincular(msg):
+    from common import aviso
+    texto = (msg.get("text") or "").strip()
+    if not texto.startswith("/start"):
+        return
+    chat = (msg.get("chat") or {}).get("id")
+    esperando = {a["tg_codigo"]: a["account_id"]
+                 for a in _repo.auto_agentes_esperando_telegram() if a["tg_codigo"]}
+    acc = esperando.get(texto[len("/start"):].strip())
+    if acc is None:
+        # Sin código (o uno viejo): se le dice su número de chat. Es lo que va
+        # en TELEGRAM_ALERTA_CHAT_ID para que los avisos le lleguen al admin.
+        aviso.a_chat(str(chat), f"Hola 👋 Tu número de chat es {chat}.\n"
+                                "Para recibir los posts del agente, vinculá este chat "
+                                "desde la página Agente del panel.", etiqueta="agente")
+        print(f"[agente] /start sin código desde el chat {chat}", flush=True)
+        return
+    _repo.guardar_auto_agente(acc, tg_chat_id=str(chat), tg_codigo=None)
+    aviso.a_chat(str(chat), "✅ Listo: acá te van a llegar los posts nuevos de "
+                            "tus clientes para que des el OK.", etiqueta="agente")
+    print(f"[agente] cuenta {acc}: Telegram vinculado (chat {chat})", flush=True)
+
+
+def _agente_boton(cq):
+    """Un toque en ✅ Mandar / ❌ Descartar."""
+    from common import aviso
+
+    def responder(txt):
+        aviso.telegram_api("answerCallbackQuery", callback_query_id=cq["id"], text=txt)
+
+    accion, _, pid = (cq.get("data") or "").partition(":")
+    msg = cq.get("message") or {}
+    chat = str((msg.get("chat") or {}).get("id") or "")
+    try:
+        post = _repo.get_auto_post(int(pid))
+    except (TypeError, ValueError):
+        post = None
+    if post is None or accion not in ("m", "d"):
+        responder("Ese post ya no existe.")
+        return
+    _, permitidos = _agente_chats(post["account_id"])
+    if chat not in permitidos:
+        print(f"[agente] botón desde un chat no autorizado ({chat}) para el post "
+              f"{post['id']}", flush=True)
+        responder("Este chat no puede aprobar órdenes.")
+        return
+    if post["estado"] not in ("pendiente", "error") or not post.get("ordenes"):
+        responder(f"Ya está {post['estado']}.")
+        return
+    # Los botones se sacan antes de mandar: un segundo toque no tiene que
+    # encontrar nada (igual el claim de la base no dejaría duplicar).
+    aviso.telegram_api("editMessageReplyMarkup", chat_id=msg["chat"]["id"],
+                       message_id=msg["message_id"], reply_markup={"inline_keyboard": []})
+    if accion == "m":
+        responder("Mandando…")
+        _agente_enviar(post, "telegram")   # avisa el resultado por su cuenta
+    else:
+        if _repo.actualizar_auto_post(post["id"], desde=("pendiente", "error"),
+                                      estado="descartado", decidido_por="telegram"):
+            responder("Descartado.")
+            _agente_avisar(post["account_id"], f"🗑 Descartado: {post['url']}")
+        else:
+            responder("Ya lo había tomado otro.")
 
 
 # ── Hilos ───────────────────────────────────────────────────────────────────
@@ -4663,11 +4750,17 @@ def _agente_vigia():
 
 
 def _agente_plazos():
-    """Vencimientos de los OK, vinculación de Telegram y rescate de colgados."""
+    """Telegram (vinculación y botones), vencimientos de los OK y rescate de
+    colgados. Con bot, el getUpdates espera hasta 20 s y la vuelta es casi
+    continua; sin bot, una vuelta cada 30 s."""
     time.sleep(10)
     while True:
+        hay_bot = False
         try:
-            _agente_vincular_telegram()
+            hay_bot = _agente_telegram()
+        except Exception as e:
+            print(f"[agente] Telegram falló: {e!r}", flush=True)
+        try:
             for p in _repo.auto_posts_vencidos():
                 _agente_vencido(p)
             n = _repo.rescatar_auto_posts_colgados(minutos=AGENTE_GEN_TIMEOUT // 60 + 10)
@@ -4675,7 +4768,7 @@ def _agente_plazos():
                 print(f"[agente] {n} post(s) colgados rescatados", flush=True)
         except Exception as e:
             print(f"[agente] vuelta de plazos falló: {e!r}", flush=True)
-        time.sleep(30)
+        time.sleep(3 if hay_bot else 30)
 
 
 def _arrancar_agente():
