@@ -897,12 +897,21 @@ def get_account_by_crm_email(email: str) -> Optional[dict]:
         return None
     key = email.strip().lower()
     with session_scope() as s:
-        from sqlalchemy import func
-        a = (s.query(Account)
-             .filter(func.lower(Account.crm_email) == key)
-             .first())
-        if not a:
+        from sqlalchemy import func, or_
+        filtro = func.lower(Account.crm_email) == key
+        if "@" not in key:
+            # Growi acepta el usuario con o sin "@growi.com". Sin esto, Facu
+            # entrando como "frigonatto" no encontraba su cuenta
+            # ("frigonatto@growi.com") y el login le daba de alta una nueva,
+            # pendiente de aprobación (2026-12-08).
+            filtro = or_(filtro, func.lower(Account.crm_email).like(f"{key}@%"))
+        candidatas = s.query(Account).filter(filtro).order_by(Account.id).all()
+        if not candidatas:
             return None
+        # Si hay más de una (la de verdad y un alta duplicada por lo de
+        # arriba), gana la aprobada y activa.
+        a = next((c for c in candidatas if c.status == "approved" and c.active),
+                 candidatas[0])
         return _account_to_dict(a)
 
 
