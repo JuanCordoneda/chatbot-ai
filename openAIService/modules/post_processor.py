@@ -53,6 +53,28 @@ def _ig_get(url: str, **kw):
     return _ig_req(req.get, url, **kw)
 
 
+def _ig_api_headers(cookies: dict, referer: str) -> dict:
+    """Headers de un pedido a /api/v1/ como los manda la web de Instagram.
+
+    Los Sec-Fetch-* son lo que la hace contestar JSON: desde el 10/12/26, sin
+    ellos Instagram devuelve la página web entera (200, text/html) aunque la
+    sesión esté perfecta. El server lo leyó como "cuenta en checkpoint" y se
+    tiraron las tres cuentas a la vez, mientras en el celu andaban bien.
+    """
+    return {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+        "x-ig-app-id": "936619743392459",
+        "x-asbd-id": "359341",
+        "x-csrftoken": cookies.get("csrftoken", ""),
+        "X-Requested-With": "XMLHttpRequest",
+        "Sec-Fetch-Site": "same-origin",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Dest": "empty",
+        "Referer": referer,
+    }
+
+
 def _ig_post(url: str, **kw):
     return _ig_req(req.post, url, **kw)
 
@@ -779,13 +801,7 @@ def _ultimos_con(username: str, cookies: dict) -> dict:
     r = _ig_get(
         f"https://www.instagram.com/api/v1/feed/user/{username}/username/?count=12",
         cookies=cookies,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
-            "x-ig-app-id": "936619743392459",
-            "x-asbd-id": "359341",
-            "x-csrftoken": cookies.get("csrftoken", ""),
-            "Referer": f"https://www.instagram.com/{username}/",
-        },
+        headers=_ig_api_headers(cookies, f"https://www.instagram.com/{username}/"),
         timeout=15,
         allow_redirects=False,
     )
@@ -894,13 +910,7 @@ def _fetch_instagram_api_con(shortcode: str, cookies: dict) -> dict:
         r = _ig_get(
             f"https://www.instagram.com/api/v1/media/{media_id}/info/",
             cookies=cookies,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
-                "x-ig-app-id": "936619743392459",
-                "x-asbd-id": "359341",
-                "x-csrftoken": cookies.get("csrftoken", ""),
-                "Referer": f"https://www.instagram.com/p/{shortcode}/",
-            },
+            headers=_ig_api_headers(cookies, f"https://www.instagram.com/p/{shortcode}/"),
             timeout=15,
             # Una sesión que ya no sirve no da 401: Instagram redirige al login,
             # que redirige de vuelta, y requests se come 30 saltos antes de tirar
@@ -948,7 +958,12 @@ def _fetch_instagram_api_con(shortcode: str, cookies: dict) -> dict:
             # arreglan distinto: la cuenta quedó trabada en un checkpoint (hay que
             # verificarla desde el navegador, ninguna cookie sirve hasta entonces)
             # o la cookie ya no vale (alcanza con renovarla).
-            if "checkpoint" in texto or "challenge" in texto:
+            #
+            # Se busca la RUTA del challenge, no la palabra suelta: TODA página de
+            # Instagram trae "checkpoint" (en su lista de rutas) y "challenge" (en
+            # el CSS), así que cualquier HTML se leía como cuenta trabada. El
+            # 10/12/26 eso mandó a verificar una cuenta que estaba perfecta.
+            if re.search(r'["\'](?:https://www\.instagram\.com)?/(?:challenge|accounts/suspended)/', texto):
                 print("[ig_api] CUENTA EN CHECKPOINT: Instagram le pide verificación "
                       "a la cuenta del scraper. Entrá con esa cuenta, confirmá, y "
                       "recién ahí renová INSTAGRAM_COOKIES_JSON", flush=True)
