@@ -92,6 +92,22 @@ Modelos de IA (opcionales — si no se setean, valen los defaults):
   Es una llamada corta por post y no mejora con el modelo caro, por eso va aparte
   de la calidad del cliente.
 
+Excepción para la cuenta de Facu:
+
+- La cuenta cuyo slug es `growi-facu` genera comentarios con `claude-fable-5-2`
+  y esfuerzo `max`, sin importar si cada cliente figura como estándar o pro.
+  Es una excepción de cuenta; las otras cuentas siguen usando su calidad habitual.
+- Si la API no tiene habilitado Fable 5.2, la generación cambia automáticamente
+  a `claude-opus-5-5` para que el pedido siga funcionando. Se puede configurar
+  el respaldo con `CROW_MODEL_FACU_FALLBACK`.
+- Se puede cambiar con `CROW_FACU_ACCOUNT_SLUG`, `CROW_MODEL_FACU` y
+  `CROW_EFFORT_FACU`. El valor por defecto del modelo es Fable 5.2, el modelo
+  que Anthropic recomienda para razonamiento exigente; su esfuerzo máximo es
+  `max`. También se agregó a esa cuenta una revisión de cobertura temática para
+  evitar concentrar la tanda en una sola analogía, según la devolución recibida.
+  Esto aumenta el costo por tanda. La descripción visual sigue usando
+  `CROW_MODEL_VISION`.
+
 La calidad (`pro` / `standard`) se carga por cliente desde el admin. Subir de
 familia de modelo es cambiar estas variables y reiniciar el servicio: no hace
 falta tocar código. Antes de bajar clientes a estándar, comparar las dos tandas

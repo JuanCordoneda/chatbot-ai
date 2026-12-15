@@ -24,6 +24,9 @@ _PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 # variable y reiniciar, no tocar código y redeployar.
 _MODEL_PRO = os.environ.get("CROW_MODEL_PRO", "claude-opus-4-8")
 _MODEL_STANDARD = os.environ.get("CROW_MODEL_STANDARD", "claude-sonnet-5")
+_MODEL_FACU = os.environ.get("CROW_MODEL_FACU", "claude-fable-5-2")
+_MODEL_FACU_FALLBACK = os.environ.get("CROW_MODEL_FACU_FALLBACK", "claude-opus-5-5")
+_FACU_ACCOUNT_SLUG = os.environ.get("CROW_FACU_ACCOUNT_SLUG", "growi-facu").strip().lower()
 
 # La descripción de la foto NO usa el modelo del cliente: describir en 5
 # oraciones lo que se ve en una imagen no mejora con el modelo caro, y es una
@@ -50,6 +53,8 @@ _PRECIOS = {
     "claude-sonnet-5": (3.00, 15.00),
     "claude-opus-4-8": (5.00, 25.00),
     "claude-opus-5": (5.00, 25.00),
+    "claude-opus-5-5": (4.00, 20.00),
+    "claude-fable-5-2": (8.00, 40.00),
     "claude-haiku-4-5": (1.00, 5.00),
 }
 
@@ -120,11 +125,34 @@ def _registrar_uso(kind: str, model: str, usage, *, intento: int = 1,
         print(f"[tokens] no se pudo registrar en DB: {e}", flush=True)
 
 
-def _modelo(quality) -> str:
+def _es_cuenta_facu(account_id) -> bool:
+    """Identifica la cuenta de Facu por slug, sin depender de un ID de DB."""
+    if account_id is None or _repo is None or not _FACU_ACCOUNT_SLUG:
+        return False
+    try:
+        cuenta = _repo.get_vendedor(int(account_id))
+        return (cuenta or {}).get("slug", "").strip().lower() == _FACU_ACCOUNT_SLUG
+    except Exception as e:
+        print(f"[ai] no pude identificar cuenta premium ({e})", flush=True)
+        return False
+
+
+def _modelo(quality, account_id=None) -> str:
     """Modelo de la tanda según la calidad asignada al cliente. Cualquier cosa
-    que no sea 'pro' (vacío, cliente sin calidad cargada, valor viejo) cae en el
-    standard: el modelo barato es el default seguro."""
+    que no sea 'pro' cae en standard, salvo Facu, cuya cuenta usa el modelo de
+    mayor capacidad independientemente de la calidad individual del cliente."""
+    if _es_cuenta_facu(account_id):
+        return _MODEL_FACU
     return _MODEL_PRO if (quality or "").strip().lower() == "pro" else _MODEL_STANDARD
+
+
+def _modelo_no_disponible(error: Exception) -> bool:
+    """Detecta errores de acceso/ID para poder caer al mejor modelo disponible."""
+    status = getattr(error, "status_code", None)
+    detalle = str(error).lower()
+    return (status in (403, 404)
+            or (status == 400 and "model" in detalle
+                and any(x in detalle for x in ("access", "available", "found"))))
 
 # Capa de datos multi-tenant opcional: si no está, se usan los .txt de siempre.
 try:
@@ -343,6 +371,31 @@ _PISO_OFICIO = (
     "- Antes de dar por bueno cada comentario: ¿parece que vio el post?, "
     "¿parece de otra persona?, ¿podría existir de verdad? Si alguna es \"no\", "
     "reescribilo."
+)
+
+# Criterio adicional para Facu. Su devolución de evaluación (7.3/10) marcó
+# que las tandas se quedaban pegadas a una sola analogía y dejaban temas del
+# reel sin tocar. Se agrega al final del pedido para que pese en la tanda entera,
+# sin cambiar los prompts ni la calidad de las otras cuentas.
+_FACU_QUALITY_RUBRIC = (
+    "\n\nESTÁNDAR DE CALIDAD MÁXIMA PARA ESTA CUENTA:\n"
+    "Antes de escribir, identificá los temas, argumentos, ejemplos y detalles "
+    "distintos que realmente aparecen en el contenido. Planificá la tanda para "
+    "cubrirlos con equilibrio según su importancia. No concentres la mayoría "
+    "de los comentarios en una sola analogía, objeto, frase o chiste, aunque sea "
+    "la parte más llamativa. Si el reel incluye varios temas concretos, hacé que "
+    "la tanda los refleje: cada grupo de comentarios debe aportar un ángulo "
+    "distinto y pertinente. Priorizá el contenido real del reel sobre el caption; "
+    "no inventes temas ni datos.\n"
+    "Antes de entregar, evaluá la tanda completa como una unidad: relevancia "
+    "específica al reel, cobertura de sus ideas principales, variedad de ángulos "
+    "y voces, naturalidad y ausencia de repetición. Puntúa internamente cada "
+    "comentario y la tanda completa del 0 al 10 en esos criterios. Cada comentario "
+    "debe quedar en 9 o más y la tanda completa también; si alguno queda debajo, "
+    "reescribí lo necesario y volvé a revisar antes de responder. No muestres las "
+    "notas ni expliques la revisión: devolvé solo la salida solicitada. La meta "
+    "es que tanto cada línea como la tanda completa merezcan la mayor puntuación "
+    "posible, no solo que cada comentario suelto suene bien."
 )
 
 
@@ -820,6 +873,9 @@ def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_
             f"{evitar_str}\n---"
         )
 
+    if _es_cuenta_facu(account_id):
+        prompt += _FACU_QUALITY_RUBRIC
+
     # Formato de salida: SIEMPRE lo pone el sistema según el género del cliente.
     # No es editable desde el panel. Solo se saltea si el prompt ya lo trae
     # embebido (prompts viejos con el bloque adentro siguen funcionando).
@@ -1071,6 +1127,7 @@ def _lista_ids(var: str) -> frozenset:
 
 _EFFORT_LOW_USERS = _lista_ids("CROW_EFFORT_LOW_USERS")
 _EFFORT_LOW_ACCOUNTS = _lista_ids("CROW_EFFORT_LOW_ACCOUNTS")
+_EFFORT_FACU = os.environ.get("CROW_EFFORT_FACU", "max").strip().lower()
 
 
 def _effort_para(user_id=None, account_id=None) -> str:
@@ -1078,6 +1135,8 @@ def _effort_para(user_id=None, account_id=None) -> str:
     están en las listas de excepción, si no el global. Ambos llegan como int o
     None; un None no matchea nunca (si no, una llamada sin atribuir se llevaría
     el effort de la excepción)."""
+    if _es_cuenta_facu(account_id):
+        return _EFFORT_FACU
     if user_id is not None and str(user_id) in _EFFORT_LOW_USERS:
         return "low"
     if account_id is not None and str(account_id) in _EFFORT_LOW_ACCOUNTS:
@@ -1085,7 +1144,7 @@ def _effort_para(user_id=None, account_id=None) -> str:
     return _EFFORT
 
 
-def _extra_body(modo_keyword: bool, user_id=None, account_id=None) -> dict:
+def _extra_body(modo_keyword: bool, user_id=None, account_id=None, model=None) -> dict:
     """Los kwargs de thinking/effort que el SDK pineado (anthropic 0.54.0) no
     expone. En modo keyword no hay nada que planear (es la misma palabra N veces):
     pensar solo suma latencia y tokens.
@@ -1100,7 +1159,15 @@ def _extra_body(modo_keyword: bool, user_id=None, account_id=None) -> dict:
     apagado con effort xhigh/max devuelve 400, y sin el campo queda en el default
     (high), que es válido en todos los modelos.
     """
-    if modo_keyword or _THINKING in ("off", "0", "no", "disabled", ""):
+    # Fable 5.2 requiere thinking adaptativo y no admite apagarlo. Para Facu
+    # prevalece el máximo de procesamiento solicitado aunque exista un override
+    # global de CROW_THINKING.
+    if modo_keyword:
+        return {"thinking": {"type": "disabled"}}
+    if (model or "").startswith("claude-fable-5-2"):
+        return {"thinking": {"type": "adaptive"},
+                "output_config": {"effort": _effort_para(user_id, account_id)}}
+    if _THINKING in ("off", "0", "no", "disabled", ""):
         return {"thinking": {"type": "disabled"}}
     return {"thinking": {"type": "adaptive"},
             "output_config": {"effort": _effort_para(user_id, account_id)}}
@@ -1177,7 +1244,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
     # del resto de los posts (queda solo la descripción visual en texto).
     has_image = bool(image_b64) and not modo_keyword and _VISION_EN_GENERACION
     # Escribir la misma palabra 40 veces no mejora con el modelo caro.
-    modelo = _MODEL_STANDARD if modo_keyword else _modelo(client_quality)
+    modelo = _MODEL_STANDARD if modo_keyword else _modelo(client_quality, account_id)
     print(f"[ai] calidad={client_quality or 'standard'} modelo={modelo}"
           + (f" effort={_effort_para(user_id, account_id)}" if not modo_keyword else "")
           + f" user={user_id} account={account_id}"
@@ -1199,7 +1266,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
                   else max(_MIN_COMENTARIOS, int(cantidad_pedida * _TOLERANCIA_TANDA)))
 
     content = _bloques(prompt, image_b64 if has_image else "", image_media_type)
-    extra = _extra_body(modo_keyword, user_id, account_id)
+    extra = _extra_body(modo_keyword, user_id, account_id, modelo)
 
     # Comentarios que ya se le entregaron al consumidor y NO se van a descartar.
     # Si la tanda queda corta, la vuelta siguiente los pasa como "a evitar" y pide
@@ -1393,7 +1460,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
                               "a low para el reintento", flush=True)
                         extra_intento = {**extra_intento,
                                          "output_config": {"effort": "low"}}
-                    else:
+                    elif not modelo.startswith("claude-fable-5-2"):
                         print("[ai] cupo de salida agotado en thinking incluso "
                               "con effort low: apago el thinking para el "
                               "reintento", flush=True)
@@ -1401,6 +1468,16 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
         except _Rechazo:
             raise
         except Exception as e:
+            if (intento < _MAX_INTENTOS and modelo == _MODEL_FACU
+                    and _MODEL_FACU_FALLBACK and _MODEL_FACU_FALLBACK != modelo
+                    and _modelo_no_disponible(e)):
+                print(f"[ai] {modelo} no está habilitado para esta API; "
+                      f"sigo con {_MODEL_FACU_FALLBACK}", flush=True)
+                modelo = _MODEL_FACU_FALLBACK
+                extra_intento = _extra_body(False, user_id, account_id, modelo)
+                prev_motivo = f"modelo premium no disponible ({e})"
+                hubo_error = True
+                continue
             # overloaded_error y otros transitorios de la API: reintentar desde cero
             if intento == _MAX_INTENTOS:
                 raise
