@@ -4491,7 +4491,11 @@ def _agente_revisar_cuenta(ag):
     if activado.tzinfo is None:
         activado = activado.replace(tzinfo=_tz.utc)
     viejo = _utc_ahora() - timedelta(hours=AGENTE_MAX_HORAS)
-    clientes = [c for c in _repo.list_clients(account_id) if c.get("status") == "active"]
+    perfiles = ag.get("perfiles_ig")
+    incluidos = set(perfiles) if perfiles is not None else None
+    clientes = [c for c in _repo.list_clients(account_id)
+                if c.get("status") == "active"
+                and (incluidos is None or c["ig_username"] in incluidos)]
     errores = []
     for c in clientes:
         ig = c["ig_username"]
@@ -4806,6 +4810,11 @@ def agente_page():
         hay_bot=_hay_bot_telegram(),
         tg_link=f"https://t.me/{bot}?start={ag['tg_codigo']}" if bot else "",
         clientes=[c for c in _repo.list_clients(account_id) if c.get("status") == "active"],
+        perfiles_seleccionados=(
+            set(ag["perfiles_ig"]) if ag.get("perfiles_ig") is not None
+            else {c["ig_username"] for c in _repo.list_clients(account_id)
+                  if c.get("status") == "active"}
+        ),
     )
 
 
@@ -4817,9 +4826,30 @@ def agente_guardar():
         return jsonify({"error": "Solo para cuentas de vendedor."}), 400
     d = request.get_json(silent=True) or {}
     campos = {k: d.get(k) for k in ("espera_min", "si_no_contesta") if d.get(k) is not None}
+    if "perfiles_ig" in d:
+        if not isinstance(d["perfiles_ig"], list):
+            return jsonify({"error": "La selección de perfiles no es válida."}), 400
+        activos = {c["ig_username"] for c in _repo.list_clients(account_id)
+                   if c.get("status") == "active"}
+        seleccionados = {str(x).strip().lstrip("@").lower()
+                         for x in d["perfiles_ig"] if str(x).strip()}
+        ajenos_o_pausados = seleccionados - activos
+        if ajenos_o_pausados:
+            return jsonify({"error": "Hay perfiles que no pertenecen a esta cuenta "
+                                      "o están pausados. Recargá la página."}), 400
+        campos["perfiles_ig"] = sorted(seleccionados)
     if "tope_diario_usd" in d:
         campos["tope_diario_usd"] = d.get("tope_diario_usd")
     if d.get("activo") is True:
+        seleccion = campos.get("perfiles_ig")
+        if seleccion is None:
+            actual = _repo.get_auto_agente(account_id) or {}
+            seleccion = actual.get("perfiles_ig")
+        if seleccion is None:
+            seleccion = [c["ig_username"] for c in _repo.list_clients(account_id)
+                         if c.get("status") == "active"]
+        if not seleccion:
+            return jsonify({"error": "Elegí al menos una cuenta de Instagram para automatizar."}), 400
         password = _credencial_de_sesion(account_id)
         if not password:
             return _respuesta_relogin("Para prender el agente volvé a iniciar sesión: "

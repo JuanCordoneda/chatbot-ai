@@ -440,6 +440,9 @@ class AutoAgente(Base):
     # Tope de gasto en tráfico por día (USD, de lo que cotiza el CRM). Pasado el
     # tope el agente sigue armando, pero no manda nada sin el OK explícito.
     tope_diario_usd = Column(Float, nullable=True)
+    # Perfiles de clientes incluidos en el seguimiento automático. NULL conserva
+    # compatibilidad con agentes existentes y equivale a todos los clientes activos.
+    perfiles_ig = Column(JSON, nullable=True)
     # Desde cuándo mira. Los posts publicados antes no se tocan: prender el
     # agente no puede disparar órdenes para todo lo que el cliente ya tenía.
     activado_at = Column(DateTime(timezone=True), nullable=True)

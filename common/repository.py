@@ -2243,6 +2243,7 @@ def _auto_agente_to_dict(a: AutoAgente) -> dict:
         "espera_min": a.espera_min,
         "si_no_contesta": a.si_no_contesta or "mandar",
         "tope_diario_usd": a.tope_diario_usd,
+        "perfiles_ig": list(a.perfiles_ig) if a.perfiles_ig is not None else None,
         "activado_at": a.activado_at.isoformat() if a.activado_at else None,
         "ultimo_ciclo_at": a.ultimo_ciclo_at.isoformat() if a.ultimo_ciclo_at else None,
         "ultimo_error": a.ultimo_error or "",
@@ -2291,6 +2292,11 @@ def guardar_auto_agente(account_id: int, **campos) -> dict:
         if "tope_diario_usd" in campos:
             t = campos["tope_diario_usd"]
             a.tope_diario_usd = float(t) if t not in (None, "") else None
+        if "perfiles_ig" in campos:
+            perfiles = campos["perfiles_ig"]
+            a.perfiles_ig = (sorted({str(x).strip().lstrip("@").lower()
+                                     for x in perfiles if str(x).strip()})
+                             if perfiles is not None else None)
         if "ultimo_error" in campos:
             a.ultimo_error = (campos["ultimo_error"] or "")[:2000]
         s.flush()

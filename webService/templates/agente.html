@@ -31,6 +31,9 @@
     .ag-estado--enviado { color: #3cc86e; }
     .ag-estado--error, .ag-estado--revisar { color: #e55; }
     .ag-msg { font-size: 13px; margin-top: 8px; min-height: 18px; }
+    .ag-profiles { display: grid; gap: 8px; margin: 10px 0 14px; }
+    .ag-profile { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; color: var(--text); cursor: pointer; }
+    .ag-profile input { accent-color: var(--yellow); width: 17px; height: 17px; }
   </style>
 </head>
 <body>
@@ -54,7 +57,7 @@
           {% if ag.activo %}<span class="ag-pill ag-on">Prendido</span>{% else %}<span class="ag-pill ag-off">Apagado</span>{% endif %}
         </h2>
         <p class="ag-sub">
-          Cada {{ cada_min }} minutos (de {{ desde_h }} a {{ hasta_h }} h) mira los perfiles de tus clientes activos ({{ clientes|length }}).
+          Cada {{ cada_min }} minutos (de {{ desde_h }} a {{ hasta_h }} h) mira los perfiles seleccionados ({{ perfiles_seleccionados|length }}).
           Cuando sale un post o reel nuevo, genera los comentarios, arma las órdenes con la ficha
           del cliente (comentarios + rangos) y te manda un link por Telegram para que des el OK.
           Lo que ya estaba publicado cuando lo prendés no se toca.
@@ -66,6 +69,23 @@
         {% if ag.ultimo_error %}
         <p class="ag-warn" style="white-space:pre-line">Última vuelta, perfiles que no se pudieron leer:
 {{ ag.ultimo_error }}</p>
+        {% endif %}
+
+        <h3 style="font-size:15px; margin:18px 0 4px">Cuentas de Instagram a automatizar</h3>
+        <p class="ag-sub">Elegí qué perfiles va a revisar el agente. Solo automatiza las cuentas marcadas y activas.</p>
+        {% if clientes %}
+        <div class="ag-profiles">
+          {% for c in clientes %}
+          <label class="ag-profile" for="perfil-{{ c.id }}">
+            <input class="ag-profile-check" type="checkbox" id="perfil-{{ c.id }}"
+                   value="{{ c.ig_username }}"
+                   {% if c.ig_username in perfiles_seleccionados %}checked{% endif %} />
+            <span>{{ c.display_name or ('@' ~ c.ig_username) }} · @{{ c.ig_username }}</span>
+          </label>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="ag-sub">No hay cuentas activas para automatizar.</p>
         {% endif %}
 
         <div class="ag-row">
@@ -163,6 +183,8 @@
         espera_min: parseInt(document.getElementById("espera").value, 10) || 20,
         si_no_contesta: document.getElementById("si-no").value,
         tope_diario_usd: tope === "" ? null : parseFloat(tope),
+        perfiles_ig: Array.from(document.querySelectorAll(".ag-profile-check:checked"))
+          .map(el => el.value),
       };
       if (activo !== undefined) body.activo = activo;
       post(body);
