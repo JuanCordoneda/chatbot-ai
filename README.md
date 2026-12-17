@@ -94,8 +94,9 @@ Modelos de IA (opcionales — si no se setean, valen los defaults):
 
 Excepción para la cuenta de Facu:
 
-- La cuenta cuyo slug es `growi-facu` genera comentarios con `claude-fable-5-2`
-  y esfuerzo `high`, sin importar si cada cliente figura como estándar o pro.
+- La cuenta cuyo slug es `growi-facu` genera comentarios manuales con
+  `claude-fable-5-2` y esfuerzo `high`, sin importar si cada cliente figura como
+  estándar o pro.
   Es una excepción de cuenta; las otras cuentas siguen usando su calidad habitual.
 - Si la API no tiene habilitado Fable 5.2, la generación cambia automáticamente
   a `claude-opus-5-5` para que el pedido siga funcionando. Se puede configurar
@@ -106,7 +107,9 @@ Excepción para la cuenta de Facu:
   `high`. También se añadió un auditor editorial independiente, exclusivo para
   Facu: puntúa cada comentario y la tanda completa; solo aprueba si ambos llegan
   a 9/10 y no hay incumplimientos críticos. Si no aprueba, pide una revisión y
-  vuelve a evaluar. La descripción visual sigue usando `CROW_MODEL_VISION`.
+  vuelve a evaluar. Para reducir la espera del agente automático, sus tandas usan
+  esfuerzo `low` y el auditor también usa `low`; la generación manual conserva
+  `high`. La descripción visual sigue usando `CROW_MODEL_VISION`.
 
 La calidad (`pro` / `standard`) se carga por cliente desde el admin. Subir de
 familia de modelo es cambiar estas variables y reiniciar el servicio: no hace

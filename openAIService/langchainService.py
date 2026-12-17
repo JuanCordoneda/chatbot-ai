@@ -771,6 +771,7 @@ def procesar_post_web():
 
     account_id = _int_o_none(data.get("account_id"))
     user_id = _int_o_none(data.get("user_id"))
+    automatic_agent = bool(data.get("automatic_agent"))
 
     if len(keyword) > 60:
         return jsonify({"error": "La palabra clave es demasiado larga"}), 400
@@ -1053,6 +1054,10 @@ def procesar_post_web():
                     cantidad=cantidad_objetivo,
                     account_id=account_id, user_id=user_id,
                     quality_feedback=feedback,
+                    # El agente procesa tandas grandes en segundo plano. `low`
+                    # reduce el tiempo de pensamiento y deja `high` para el
+                    # panel manual de Facu, donde él espera revisar la tanda.
+                    effort_override="low" if automatic_agent else None,
                 ):
                     if job["cancelado"]:
                         print(f"[jobs] {job_id} cancelado por el usuario: corto la generación", flush=True)

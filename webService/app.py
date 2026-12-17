@@ -4390,7 +4390,8 @@ def _resumen_ordenes(ordenes):
 def _agente_generar(url, account_id):
     """Corre /procesar_post y espera a que termine. Devuelve el job o levanta."""
     r = requests.post(f"{OPENAI_SERVICE_URL}/procesar_post",
-                      json={"url": url, "account_id": account_id}, timeout=60)
+                      json={"url": url, "account_id": account_id,
+                            "automatic_agent": True}, timeout=60)
     d = r.json() if r.content else {}
     if r.status_code >= 400 or not d.get("job_id"):
         raise RuntimeError(d.get("error") or f"openAIService respondió {r.status_code}")
