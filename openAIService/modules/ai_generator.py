@@ -25,8 +25,6 @@ _PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 # variable y reiniciar, no tocar código y redeployar.
 _MODEL_PRO = os.environ.get("CROW_MODEL_PRO", "claude-opus-4-8")
 _MODEL_STANDARD = os.environ.get("CROW_MODEL_STANDARD", "claude-sonnet-5")
-_MODEL_FACU = os.environ.get("CROW_MODEL_FACU", "claude-opus-5-5")
-_MODEL_FACU_FALLBACK = os.environ.get("CROW_MODEL_FACU_FALLBACK", "claude-opus-4-8")
 _FACU_ACCOUNT_SLUG = os.environ.get("CROW_FACU_ACCOUNT_SLUG", "growi-facu").strip().lower()
 
 # La descripción de la foto NO usa el modelo del cliente: describir en 5
@@ -276,21 +274,8 @@ def _es_cuenta_facu(account_id) -> bool:
 
 
 def _modelo(quality, account_id=None) -> str:
-    """Modelo de la tanda según la calidad asignada al cliente. Cualquier cosa
-    que no sea 'pro' cae en standard, salvo Facu, cuya cuenta usa el modelo de
-    mayor capacidad independientemente de la calidad individual del cliente."""
-    if _es_cuenta_facu(account_id):
-        return _MODEL_FACU
+    """Modelo de la tanda según la calidad asignada al cliente."""
     return _MODEL_PRO if (quality or "").strip().lower() == "pro" else _MODEL_STANDARD
-
-
-def _modelo_no_disponible(error: Exception) -> bool:
-    """Detecta errores de acceso/ID para poder caer al mejor modelo disponible."""
-    status = getattr(error, "status_code", None)
-    detalle = str(error).lower()
-    return (status in (403, 404)
-            or (status == 400 and "model" in detalle
-                and any(x in detalle for x in ("access", "available", "found"))))
 
 # Capa de datos multi-tenant opcional: si no está, se usan los .txt de siempre.
 try:
@@ -510,29 +495,6 @@ _PISO_OFICIO = (
     "¿parece de otra persona?, ¿podría existir de verdad? Si alguna es \"no\", "
     "reescribilo."
 )
-
-# Criterio adicional para Facu. Su devolución de evaluación (7.3/10) marcó
-# que las tandas se quedaban pegadas a una sola analogía y dejaban temas del
-# reel sin tocar. Se agrega al final del pedido para que pese en la tanda entera,
-# sin cambiar los prompts ni la calidad de las otras cuentas.
-_FACU_QUALITY_RUBRIC = (
-    "\n\nESTÁNDAR DE CALIDAD MÁXIMA PARA ESTA CUENTA:\n"
-    "Antes de escribir, identificá los temas, argumentos, ejemplos y detalles "
-    "distintos que realmente aparecen en el contenido. Planificá la tanda para "
-    "cubrirlos con equilibrio según su importancia. No concentres la mayoría "
-    "de los comentarios en una sola analogía, objeto, frase o chiste, aunque sea "
-    "la parte más llamativa. Si el reel incluye varios temas concretos, hacé que "
-    "la tanda los refleje: cada grupo de comentarios debe aportar un ángulo "
-    "distinto y pertinente. Priorizá el contenido real del reel sobre el caption; "
-    "no inventes temas ni datos.\n"
-    "Antes de entregar, evaluá la tanda completa como una unidad: relevancia "
-    "específica al reel, cobertura de sus ideas principales, variedad de ángulos "
-    "y voces, naturalidad y ausencia de repetición. La tanda completa se someterá "
-    "a una auditoría editorial independiente antes de mostrarse; aplicá máxima "
-    "atención a la pertinencia y la variedad, y no agregues datos o experiencias "
-    "personales que el contenido no respalde."
-)
-
 
 def _piso_oficio() -> str:
     return _PISO_OFICIO if _PISO_ON else ""
@@ -1016,9 +978,6 @@ def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_
             "rechazada:\n" + quality_feedback.strip()
         )
 
-    if _es_cuenta_facu(account_id):
-        prompt += _FACU_QUALITY_RUBRIC
-
     # Formato de salida: SIEMPRE lo pone el sistema según el género del cliente.
     # No es editable desde el panel. Solo se saltea si el prompt ya lo trae
     # embebido (prompts viejos con el bloque adentro siguen funcionando).
@@ -1270,7 +1229,6 @@ def _lista_ids(var: str) -> frozenset:
 
 _EFFORT_LOW_USERS = _lista_ids("CROW_EFFORT_LOW_USERS")
 _EFFORT_LOW_ACCOUNTS = _lista_ids("CROW_EFFORT_LOW_ACCOUNTS")
-_EFFORT_FACU = os.environ.get("CROW_EFFORT_FACU", "medium").strip().lower()
 
 
 def _effort_para(user_id=None, account_id=None) -> str:
@@ -1278,8 +1236,6 @@ def _effort_para(user_id=None, account_id=None) -> str:
     están en las listas de excepción, si no el global. Ambos llegan como int o
     None; un None no matchea nunca (si no, una llamada sin atribuir se llevaría
     el effort de la excepción)."""
-    if _es_cuenta_facu(account_id):
-        return _EFFORT_FACU
     if user_id is not None and str(user_id) in _EFFORT_LOW_USERS:
         return "low"
     if account_id is not None and str(account_id) in _EFFORT_LOW_ACCOUNTS:
@@ -1620,18 +1576,6 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
         except _Rechazo:
             raise
         except Exception as e:
-            if (intento < _MAX_INTENTOS and modelo == _MODEL_FACU
-                    and _MODEL_FACU_FALLBACK and _MODEL_FACU_FALLBACK != modelo
-                    and _modelo_no_disponible(e)):
-                print(f"[ai] {modelo} no está habilitado para esta API; "
-                      f"sigo con {_MODEL_FACU_FALLBACK}", flush=True)
-                modelo = _MODEL_FACU_FALLBACK
-                extra_intento = _extra_body(False, user_id, account_id, modelo,
-                                            effort_override=effort_override,
-                                            thinking_disabled=fast_mode)
-                prev_motivo = f"modelo premium no disponible ({e})"
-                hubo_error = True
-                continue
             # overloaded_error y otros transitorios de la API: reintentar desde cero
             if intento == _MAX_INTENTOS:
                 raise

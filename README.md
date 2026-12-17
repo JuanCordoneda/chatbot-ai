@@ -92,25 +92,12 @@ Modelos de IA (opcionales — si no se setean, valen los defaults):
   Es una llamada corta por post y no mejora con el modelo caro, por eso va aparte
   de la calidad del cliente.
 
-Excepción para la cuenta de Facu:
-
-- La cuenta cuyo slug es `growi-facu` genera comentarios manuales con
-  `claude-opus-5-5` y esfuerzo `medium`, sin importar si cada cliente figura como
-  estándar o pro.
-  Es una excepción de cuenta; las otras cuentas siguen usando su calidad habitual.
-- Si la API no tiene habilitado Opus 5.5, la generación cambia automáticamente
-  a `claude-opus-4-8` para que el pedido siga funcionando. Se puede configurar
-  el respaldo con `CROW_MODEL_FACU_FALLBACK`.
-- Se puede cambiar con `CROW_FACU_ACCOUNT_SLUG`, `CROW_MODEL_FACU` y
-  `CROW_EFFORT_FACU`. El valor por defecto es Opus 5.5 con esfuerzo `medium`,
-  como punto intermedio entre costo y calidad. También se mantiene un auditor
-  editorial independiente, exclusivo para
-  Facu: puntúa cada comentario y la tanda completa; solo aprueba si ambos llegan
-  a 9/10 y no hay incumplimientos críticos. Si no aprueba, pide una revisión y
-  vuelve a evaluar. Para que el agente automático responda rápido, sus tandas
-  usan `claude-sonnet-5` sin thinking; el auditor también corre sin thinking.
-  La generación manual de Facu usa Opus 5.5 con esfuerzo `medium`; la descripción
-  visual sigue usando `CROW_MODEL_VISION`.
+Facu vuelve al enrutamiento habitual por calidad del cliente: **Pro** usa
+`CROW_MODEL_PRO` y **Estándar** usa `CROW_MODEL_STANDARD`, con los mismos
+defaults que el resto de las cuentas. Se mantiene el auditor editorial exclusivo
+de Facu: puntúa cada comentario y la tanda completa, exige 9/10 y revisa las
+tandas que no alcanzan ese umbral. La descripción visual sigue usando
+`CROW_MODEL_VISION`.
 
 La calidad (`pro` / `standard`) se carga por cliente desde el admin. Subir de
 familia de modelo es cambiar estas variables y reiniciar el servicio: no hace
