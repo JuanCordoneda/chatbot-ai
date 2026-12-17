@@ -2652,7 +2652,22 @@ def _target_account_id():
 @require_admin
 @_repo_error_response
 def admin_vendedores_list():
-    return jsonify({"vendedores": _repo.list_vendedores()})
+    vendedores = _repo.list_vendedores()
+    for vendedor in vendedores:
+        agente = _repo.get_auto_agente(vendedor["id"])
+        clientes_activos = [
+            c for c in _repo.list_clients(vendedor["id"])
+            if c.get("status") == "active"
+        ]
+        perfiles = (set(agente["perfiles_ig"])
+                    if agente and agente.get("perfiles_ig") is not None else None)
+        vendedor["agente_auto"] = {
+            "configurado": agente is not None,
+            "activo": bool(agente and agente.get("activo")),
+            "perfiles_ig": [c["ig_username"] for c in clientes_activos
+                            if perfiles is None or c["ig_username"] in perfiles],
+        }
+    return jsonify({"vendedores": vendedores})
 
 
 @app.route("/api/admin/vendedores", methods=["POST"])
