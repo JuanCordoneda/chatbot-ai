@@ -2225,6 +2225,7 @@ async function loadTokens() {
 async function loadMiConsumoTokens() {
   const kpis = document.getElementById("mi-tok-kpis");
   const box = document.getElementById("mi-tok-publicaciones");
+  const recientes = document.getElementById("mi-tok-primeros");
   if (!kpis || !box) return;
   kpis.innerHTML = '<div class="ax-skeleton"></div><div class="ax-skeleton"></div>';
   box.innerHTML = '<div class="ax-skeleton"></div>';
@@ -2236,6 +2237,20 @@ async function loadMiConsumoTokens() {
       `<div class="ax-tok-kpi"><b>${miles(d.input_tokens)} / ${miles(d.output_tokens)}</b><span>Tokens de entrada / salida</span></div>`,
     ].join("");
     const posts = d.por_publicacion || [];
+    // La muestra del cambio de motor debe excluir publicaciones históricas y
+    // medir solo los posts donde se registró la generación con Opus 5.5.
+    const postsOpus55 = posts.filter(p =>
+      (p.por_modelo || []).some(m => m.modelo === "claude-opus-5-5"));
+    const dosRecientes = postsOpus55.slice(0, 2);
+    if (recientes) {
+      const costoDos = dosRecientes.reduce((s, p) => s + Number(p.costo_usd || 0), 0);
+      const promedioDos = dosRecientes.length ? costoDos / dosRecientes.length : 0;
+      recientes.innerHTML = dosRecientes.length
+        ? `<div class="ax-tok-kpi"><b>${usd(costoDos)}</b><span>Opus 5.5 · total de ${dosRecientes.length} ${dosRecientes.length === 1 ? "publicación" : "publicaciones"} medidas</span></div>
+           <div class="ax-tok-kpi"><b>${usd(promedioDos)}</b><span>Promedio por publicación · muestra Opus 5.5</span></div>
+           ${dosRecientes.map(p => `<div class="ax-tok-kpi"><b>${usd(p.costo_usd)}</b><span>Opus 5.5 · ${esc(p.shortcode)}</span></div>`).join("")}`
+        : `<div class="ax-tok-kpi"><b>—</b><span>La muestra de Opus 5.5 aparecerá al generar el primer post</span></div>`;
+    }
     if (!posts.length) {
       box.innerHTML = emptyState("Todavía no hay publicaciones registradas", "El consumo aparecerá acá cuando generes comentarios.");
       return;
@@ -2244,13 +2259,16 @@ async function loadMiConsumoTokens() {
       const tipos = Object.entries(p.por_tipo || {}).map(([kind, v]) =>
         `<li><span>${esc(TOK_KINDS[kind] || kind)} · ${miles(v.input_tokens)} in / ${miles(v.output_tokens)} out</span><b>${usd(v.costo_usd)}</b></li>`
       ).join("");
+      const modelos = (p.por_modelo || []).map(m =>
+        `<li><span>${esc(m.modelo)} · ${m.llamadas} llamadas</span><b>${usd(m.costo_usd)}</b></li>`
+      ).join("");
       const postUrl = `https://www.instagram.com/p/${encodeURIComponent(p.shortcode)}/`;
       return `<div class="ax-tok-row">
         <div class="ax-tok-head">
           <div class="ax-tok-name"><a href="${postUrl}" target="_blank" rel="noopener noreferrer">Publicación ${esc(p.shortcode)}</a><em>${p.llamadas} llamadas</em></div>
           <div class="ax-tok-costo">${usd(p.costo_usd)}<small>${miles(p.input_tokens)} in / ${miles(p.output_tokens)} out</small></div>
         </div>
-        <div class="ax-tok-det" style="display:block;padding-left:0"><ul>${tipos}</ul></div>
+        <div class="ax-tok-det" style="display:block;padding-left:0"><ul>${tipos}${modelos}</ul></div>
       </div>`;
     }).join("");
   } catch (e) {

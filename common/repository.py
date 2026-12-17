@@ -1718,6 +1718,23 @@ def resumen_tokens(dias: int = 30, account_id=None) -> dict:
                 "output_tokens": int(tout_post), "costo_usd": round(float(costo_post), 4),
             }
 
+        # También mostramos qué modelo se usó en cada publicación: así Facu
+        # puede contrastar costo y rendimiento después de un cambio de motor.
+        filas_modelo_post = (_filtrar(
+            s.query(TokenUsage.shortcode, TokenUsage.model,
+                    func.count(TokenUsage.id),
+                    func.coalesce(func.sum(TokenUsage.costo_usd), 0.0))
+        ).filter(TokenUsage.shortcode.isnot(None), TokenUsage.shortcode != "")
+         .group_by(TokenUsage.shortcode, TokenUsage.model).all())
+        for shortcode, model, n, costo_modelo in filas_modelo_post:
+            post = publicaciones.get(shortcode)
+            if post is None:
+                continue
+            post.setdefault("por_modelo", []).append({
+                "modelo": model, "llamadas": int(n),
+                "costo_usd": round(float(costo_modelo), 4),
+            })
+
         return {
             "dias": dias,
             "llamadas": llamadas,
@@ -1732,7 +1749,8 @@ def resumen_tokens(dias: int = 30, account_id=None) -> dict:
             "por_publicacion": [
                 {**p, "costo_usd": round(p["costo_usd"], 4),
                  "ultimo": p["ultimo"].isoformat() if p["ultimo"] else None}
-                for p in list(publicaciones.values())[:30]
+                for p in sorted(publicaciones.values(),
+                                key=lambda p: p["ultimo"] or desde, reverse=True)[:30]
             ],
         }
 
