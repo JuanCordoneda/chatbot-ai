@@ -1355,6 +1355,7 @@ def index():
         "index.html",
         is_admin=session.get("is_admin", False),
         username=session.get("username", ""),
+        show_agente=_es_cuenta_facu_panel(),
     ))
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     resp.headers["Pragma"] = "no-cache"
@@ -2630,9 +2631,8 @@ def mis_clientes_page():
     return resp
 
 
-def _es_cuenta_facu_panel():
-    """La pestaña de consumo personal solo se habilita para la cuenta de Facu."""
-    account_id = session.get("account_id")
+def _cuenta_es_facu(account_id):
+    """Comprueba la cuenta dueña de las funciones premium exclusivas de Facu."""
     if not account_id or _repo is None:
         return False
     try:
@@ -2640,8 +2640,13 @@ def _es_cuenta_facu_panel():
         slug_facu = os.environ.get("CROW_FACU_ACCOUNT_SLUG", "growi-facu").strip().lower()
         return (cuenta.get("slug") or "").strip().lower() == slug_facu
     except Exception as e:
-        print(f"[tokens] no pude identificar la cuenta Facu ({e})", flush=True)
+        print(f"[cuenta] no pude identificar la cuenta de Facu ({e})", flush=True)
         return False
+
+
+def _es_cuenta_facu_panel():
+    """La pestaña de consumo personal solo se habilita para la cuenta de Facu."""
+    return not session.get("is_admin") and _cuenta_es_facu(session.get("account_id"))
 
 
 @app.route("/api/mi-consumo-tokens", methods=["GET"])
@@ -4599,6 +4604,10 @@ def _agente_enviar(post, decidido_por):
     """Manda lo armado. Comentarios y tráfico van por separado, como en el
     panel, y cada parte que ya entró no se vuelve a mandar en un reintento."""
     account_id = post["account_id"]
+    if not _cuenta_es_facu(account_id):
+        print(f"[agente] post {post.get('id')} bloqueado: la automatización es exclusiva de Facu",
+              flush=True)
+        return None
     if not _repo.actualizar_auto_post(post["id"], desde=("pendiente", "error"),
                                       estado="enviando", decidido_por=decidido_por,
                                       enviado_at=_utc_ahora()):
@@ -4794,6 +4803,8 @@ def _agente_vigia():
         try:
             if _agente_en_horario():
                 for ag in _repo.auto_agentes_activos():
+                    if not _cuenta_es_facu(ag.get("account_id")):
+                        continue
                     if _repo.reclamar_ciclo_agente(ag["account_id"], AGENTE_CADA_MIN):
                         _agente_revisar_cuenta(ag)
         except Exception as e:
@@ -4847,7 +4858,7 @@ def _arrancar_agente():
 @require_login
 def agente_page():
     account_id = session.get("account_id")
-    if not account_id or _repo is None:
+    if not _cuenta_es_facu(account_id):
         return redirect(url_for("index"))
     ag = _repo.get_auto_agente(account_id) or {}
     bot = _tg_bot_user() if ag.get("tg_codigo") else ""
@@ -4870,8 +4881,8 @@ def agente_page():
 @require_login
 def agente_guardar():
     account_id = session.get("account_id")
-    if not account_id or _repo is None:
-        return jsonify({"error": "Solo para cuentas de vendedor."}), 400
+    if not _cuenta_es_facu(account_id):
+        return jsonify({"error": "La configuración del agente automático está reservada a Facu."}), 403
     d = request.get_json(silent=True) or {}
     campos = {k: d.get(k) for k in ("espera_min", "si_no_contesta") if d.get(k) is not None}
     if "perfiles_ig" in d:
