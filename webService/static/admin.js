@@ -1955,9 +1955,12 @@ async function loadAgentesAdmin() {
   list.innerHTML = '<div class="ax-skeleton"></div><div class="ax-skeleton"></div>';
   try {
     const { vendedores = [] } = await api("GET", "/api/admin/vendedores");
-    const items = [...vendedores].sort((a, b) => a.name.localeCompare(b.name));
+    // El agente automático está asignado solo a Facu. No listar el resto de
+    // cuentas como "sin configurar" porque no son parte de esta automatización.
+    const items = vendedores.filter(v =>
+      (v.slug || "").toLowerCase() === "growi-facu" && v.agente_auto?.configurado);
     if (!items.length) {
-      list.innerHTML = emptyState("No hay vendedores", "Las cuentas aparecerán acá cuando estén creadas.");
+      list.innerHTML = emptyState("No encontré la configuración de Facu", "El agente automático está asignado únicamente a su cuenta.");
       return;
     }
     list.innerHTML = items.map(v => {
@@ -2008,11 +2011,6 @@ function renderVendedores() {
     const sub = pend
       ? `${esc(v.crm_email || "(sin email)")} · pidió acceso con sus credenciales de Growi`
       : `${esc(v.crm_email || "(sin email)")}${v.crm_idvendedor ? ` · id ${esc(v.crm_idvendedor)}` : ""}`;
-    const auto = v.agente_auto || {};
-    const perfilesAuto = (auto.perfiles_ig || []).map(ig => "@" + esc(ig)).join(", ");
-    const subAuto = !auto.configurado
-      ? "Agente automático: sin configurar"
-      : `Agente automático: ${auto.activo ? "prendido" : "apagado"} · perfiles: ${perfilesAuto || "ninguno"}`;
     return `
     <div class="ax-card ${v.active || pend ? "" : "ax-dimmed"}">
       <div class="ax-avatar" style="${avatarStyle(v.name)}">${esc((v.name[0] || "?").toUpperCase())}</div>
@@ -2020,7 +2018,7 @@ function renderVendedores() {
         <div class="ax-name">${esc(v.name)}
           ${pill}
         </div>
-        <div class="ax-sub">${sub}<br>${subAuto}</div>
+        <div class="ax-sub">${sub}</div>
       </div>
       <div class="ax-acts">${acts}</div>
     </div>`;
