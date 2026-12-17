@@ -1688,6 +1688,36 @@ def resumen_tokens(dias: int = 30, account_id=None) -> dict:
                     func.coalesce(func.sum(TokenUsage.costo_usd), 0.0))
         ).filter(TokenUsage.intento > 1).one()
 
+        # Agrupa todas las llamadas de una publicación (generación, auditoría,
+        # visión y reintentos) por shortcode. Las filas antiguas sin shortcode
+        # siguen sumando al total, pero no se inventa a qué post pertenecen.
+        publicaciones = {}
+        filas_post = (_filtrar(
+            s.query(TokenUsage.shortcode, TokenUsage.kind,
+                    func.count(TokenUsage.id),
+                    func.coalesce(func.sum(TokenUsage.input_tokens), 0),
+                    func.coalesce(func.sum(TokenUsage.output_tokens), 0),
+                    func.coalesce(func.sum(TokenUsage.costo_usd), 0.0),
+                    func.max(TokenUsage.created_at))
+        ).filter(TokenUsage.shortcode.isnot(None), TokenUsage.shortcode != "")
+         .group_by(TokenUsage.shortcode, TokenUsage.kind)
+         .order_by(func.max(TokenUsage.created_at).desc()).all())
+        for shortcode, kind, n, tin_post, tout_post, costo_post, ultimo in filas_post:
+            post = publicaciones.setdefault(shortcode, {
+                "shortcode": shortcode, "llamadas": 0, "input_tokens": 0,
+                "output_tokens": 0, "costo_usd": 0.0, "ultimo": ultimo,
+                "por_tipo": {},
+            })
+            post["llamadas"] += int(n)
+            post["input_tokens"] += int(tin_post)
+            post["output_tokens"] += int(tout_post)
+            post["costo_usd"] += float(costo_post)
+            post["ultimo"] = max(post["ultimo"], ultimo)
+            post["por_tipo"][kind] = {
+                "llamadas": int(n), "input_tokens": int(tin_post),
+                "output_tokens": int(tout_post), "costo_usd": round(float(costo_post), 4),
+            }
+
         return {
             "dias": dias,
             "llamadas": llamadas,
@@ -1699,6 +1729,11 @@ def resumen_tokens(dias: int = 30, account_id=None) -> dict:
             "por_modelo": _agrupar(TokenUsage.model),
             "por_cliente": sorted(_agrupar(TokenUsage.client_ig_username),
                                   key=lambda x: -x["costo_usd"])[:20],
+            "por_publicacion": [
+                {**p, "costo_usd": round(p["costo_usd"], 4),
+                 "ultimo": p["ultimo"].isoformat() if p["ultimo"] else None}
+                for p in list(publicaciones.values())[:30]
+            ],
         }
 
 

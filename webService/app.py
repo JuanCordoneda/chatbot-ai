@@ -2624,9 +2624,42 @@ def mis_clientes_page():
     pero en modo acotado (sin selector de vendedor ni pestañas de usuarios/
     vendedores/uso). El scoping a su cuenta lo garantiza _target_account_id."""
     resp = make_response(render_template("admin.html", username=session.get("username", ""),
-                                         is_admin=False, account_id=session.get("account_id") or ""))
+                                         is_admin=False, account_id=session.get("account_id") or "",
+                                         show_fac_u_usage=_es_cuenta_facu_panel()))
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     return resp
+
+
+def _es_cuenta_facu_panel():
+    """La pestaña de consumo personal solo se habilita para la cuenta de Facu."""
+    account_id = session.get("account_id")
+    if not account_id or _repo is None:
+        return False
+    try:
+        cuenta = _repo.get_vendedor(int(account_id)) or {}
+        slug_facu = os.environ.get("CROW_FACU_ACCOUNT_SLUG", "growi-facu").strip().lower()
+        return (cuenta.get("slug") or "").strip().lower() == slug_facu
+    except Exception as e:
+        print(f"[tokens] no pude identificar la cuenta Facu ({e})", flush=True)
+        return False
+
+
+@app.route("/api/mi-consumo-tokens", methods=["GET"])
+@require_login
+def mi_consumo_tokens():
+    """Resumen de consumo de IA de Facu, limitado a la cuenta de la sesión."""
+    if session.get("is_admin") or not _es_cuenta_facu_panel():
+        return jsonify({"error": "No disponible"}), 404
+    if _repo is None:
+        return jsonify({"error": "El registro de consumo no está disponible"}), 503
+    try:
+        datos = _repo.resumen_tokens(dias=30, account_id=int(session["account_id"]))
+        return jsonify(datos or {"dias": 30, "llamadas": 0, "costo_usd": 0,
+                                 "input_tokens": 0, "output_tokens": 0,
+                                 "por_kind": [], "por_publicacion": []})
+    except Exception as e:
+        print(f"[tokens] no pude traer el consumo de Facu ({e!r})", flush=True)
+        return jsonify({"error": "No pude calcular tu consumo de IA"}), 500
 
 
 def _target_account_id():

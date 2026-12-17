@@ -121,6 +121,7 @@ function switchTab(name) {
   document.getElementById("panel-" + name).classList.add("ax-on");
   if (name === "uso") loadUso();
   if (name === "tokens") loadTokens();
+  if (name === "mi-consumo") loadMiConsumoTokens();
   if (name === "usuarios") loadUsuarios();
   if (name === "pedidos") loadPedidos();
   if (name === "cola") loadCola();
@@ -2116,7 +2117,7 @@ function miles(n) {
        : String(v);
 }
 
-const TOK_KINDS = { generacion: "Generación", keyword: "Keyword", descripcion: "Descripción (visión)" };
+const TOK_KINDS = { generacion: "Generación", auditoria: "Auditoría", keyword: "Keyword", descripcion: "Descripción (visión)" };
 const TOK_MESES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
 
 // "2026-08" -> "Ago 2026". Sin new Date(clave): parsear "2026-08" como fecha lo
@@ -2184,6 +2185,43 @@ async function loadTokens() {
     box.innerHTML = emptyState("No pude traer el gasto", e.message);
     document.getElementById("tok-chart").innerHTML = "";
     toast(e.message, "bad");
+  }
+}
+
+async function loadMiConsumoTokens() {
+  const kpis = document.getElementById("mi-tok-kpis");
+  const box = document.getElementById("mi-tok-publicaciones");
+  if (!kpis || !box) return;
+  kpis.innerHTML = '<div class="ax-skeleton"></div><div class="ax-skeleton"></div>';
+  box.innerHTML = '<div class="ax-skeleton"></div>';
+  try {
+    const d = await api("GET", "/api/mi-consumo-tokens");
+    kpis.innerHTML = [
+      `<div class="ax-tok-kpi"><b>${usd(d.costo_usd)}</b><span>Consumo estimado en 30 días</span></div>`,
+      `<div class="ax-tok-kpi"><b>${miles(d.llamadas)}</b><span>Llamadas a la IA</span></div>`,
+      `<div class="ax-tok-kpi"><b>${miles(d.input_tokens)} / ${miles(d.output_tokens)}</b><span>Tokens de entrada / salida</span></div>`,
+    ].join("");
+    const posts = d.por_publicacion || [];
+    if (!posts.length) {
+      box.innerHTML = emptyState("Todavía no hay publicaciones registradas", "El consumo aparecerá acá cuando generes comentarios.");
+      return;
+    }
+    box.innerHTML = posts.map(p => {
+      const tipos = Object.entries(p.por_tipo || {}).map(([kind, v]) =>
+        `<li><span>${esc(TOK_KINDS[kind] || kind)} · ${miles(v.input_tokens)} in / ${miles(v.output_tokens)} out</span><b>${usd(v.costo_usd)}</b></li>`
+      ).join("");
+      const postUrl = `https://www.instagram.com/p/${encodeURIComponent(p.shortcode)}/`;
+      return `<div class="ax-tok-row">
+        <div class="ax-tok-head">
+          <div class="ax-tok-name"><a href="${postUrl}" target="_blank" rel="noopener noreferrer">Publicación ${esc(p.shortcode)}</a><em>${p.llamadas} llamadas</em></div>
+          <div class="ax-tok-costo">${usd(p.costo_usd)}<small>${miles(p.input_tokens)} in / ${miles(p.output_tokens)} out</small></div>
+        </div>
+        <div class="ax-tok-det" style="display:block;padding-left:0"><ul>${tipos}</ul></div>
+      </div>`;
+    }).join("");
+  } catch (e) {
+    kpis.innerHTML = "";
+    box.innerHTML = emptyState("No pude traer tu consumo", e.message);
   }
 }
 

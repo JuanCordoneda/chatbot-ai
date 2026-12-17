@@ -1294,6 +1294,9 @@
         <!-- Auditoría de los envíos de órdenes: qué le mandamos a Growi y qué
              contestó. La ve el vendedor también (solo lo suyo): es su orden. -->
         <div class="ax-tab" data-tab="crm" onclick="switchTab('crm')">Envíos al CRM <span class="ax-cnt" id="tab-crm-cnt">0</span></div>
+        {% if show_fac_u_usage %}
+        <div class="ax-tab" data-tab="mi-consumo" onclick="switchTab('mi-consumo')">Consumo IA</div>
+        {% endif %}
         {% if is_admin %}
         <div class="ax-tab" data-tab="pedidos" onclick="switchTab('pedidos')">Pedidos <span class="ax-cnt" id="tab-ped-cnt">0</span></div>
         <div class="ax-tab" data-tab="usuarios" onclick="switchTab('usuarios')">Usuarios <span class="ax-cnt" id="tab-usr-cnt">0</span></div>
@@ -1528,6 +1531,13 @@
            más que el mes pasado?" antes de mirar vendedor por vendedor. -->
       <div class="ax-tok-meses-chart" id="tok-chart"></div>
       <div class="ax-tablecard" id="tokens-list"></div>
+    </section>
+    {% endif %}
+    {% if show_fac_u_usage %}
+    <section class="ax-panel" id="panel-mi-consumo">
+      <p class="ax-ig-hint" style="margin-bottom:12px">Tu consumo estimado de IA de los últimos 30 días. Incluye generación, auditoría y reintentos; los valores pueden actualizarse con unos minutos de demora.</p>
+      <div class="ax-tok-kpis" id="mi-tok-kpis"></div>
+      <div class="ax-tablecard" id="mi-tok-publicaciones"></div>
     </section>
     {% endif %}
   </div>
