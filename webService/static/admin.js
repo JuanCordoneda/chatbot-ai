@@ -2237,19 +2237,15 @@ async function loadMiConsumoTokens() {
       `<div class="ax-tok-kpi"><b>${miles(d.input_tokens)} / ${miles(d.output_tokens)}</b><span>Tokens de entrada / salida</span></div>`,
     ].join("");
     const posts = d.por_publicacion || [];
-    // La muestra del cambio de motor debe excluir publicaciones históricas y
-    // medir solo los posts donde se registró la generación con Opus 5.5.
-    const postsOpus55 = posts.filter(p =>
-      (p.por_modelo || []).some(m => m.modelo === "claude-opus-5-5"));
-    const dosRecientes = postsOpus55.slice(0, 2);
+    const dosRecientes = posts.slice(0, 2);
     if (recientes) {
       const costoDos = dosRecientes.reduce((s, p) => s + Number(p.costo_usd || 0), 0);
       const promedioDos = dosRecientes.length ? costoDos / dosRecientes.length : 0;
       recientes.innerHTML = dosRecientes.length
-        ? `<div class="ax-tok-kpi"><b>${usd(costoDos)}</b><span>Opus 5.5 · total de ${dosRecientes.length} ${dosRecientes.length === 1 ? "publicación" : "publicaciones"} medidas</span></div>
-           <div class="ax-tok-kpi"><b>${usd(promedioDos)}</b><span>Promedio por publicación · muestra Opus 5.5</span></div>
-           ${dosRecientes.map(p => `<div class="ax-tok-kpi"><b>${usd(p.costo_usd)}</b><span>Opus 5.5 · ${esc(p.shortcode)}</span></div>`).join("")}`
-        : `<div class="ax-tok-kpi"><b>—</b><span>La muestra de Opus 5.5 aparecerá al generar el primer post</span></div>`;
+        ? `<div class="ax-tok-kpi"><b>${usd(costoDos)}</b><span>Total · ${dosRecientes.length} publicaciones más recientes</span></div>
+           <div class="ax-tok-kpi"><b>${usd(promedioDos)}</b><span>Promedio por publicación · muestra de ${dosRecientes.length}</span></div>
+           ${dosRecientes.map(p => `<div class="ax-tok-kpi"><b>${usd(p.costo_usd)}</b><span>Publicación · ${esc(p.shortcode)}</span></div>`).join("")}`
+        : `<div class="ax-tok-kpi"><b>—</b><span>El costo aparecerá acá al generar publicaciones</span></div>`;
     }
     if (!posts.length) {
       box.innerHTML = emptyState("Todavía no hay publicaciones registradas", "El consumo aparecerá acá cuando generes comentarios.");
