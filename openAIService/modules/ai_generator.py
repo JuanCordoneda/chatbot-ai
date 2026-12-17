@@ -25,8 +25,8 @@ _PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 # variable y reiniciar, no tocar código y redeployar.
 _MODEL_PRO = os.environ.get("CROW_MODEL_PRO", "claude-opus-4-8")
 _MODEL_STANDARD = os.environ.get("CROW_MODEL_STANDARD", "claude-sonnet-5")
-_MODEL_FACU = os.environ.get("CROW_MODEL_FACU", "claude-opus-4-8")
-_MODEL_FACU_FALLBACK = os.environ.get("CROW_MODEL_FACU_FALLBACK", "claude-opus-5-5")
+_MODEL_FACU = os.environ.get("CROW_MODEL_FACU", "claude-opus-5-5")
+_MODEL_FACU_FALLBACK = os.environ.get("CROW_MODEL_FACU_FALLBACK", "claude-opus-4-8")
 _FACU_ACCOUNT_SLUG = os.environ.get("CROW_FACU_ACCOUNT_SLUG", "growi-facu").strip().lower()
 
 # La descripción de la foto NO usa el modelo del cliente: describir en 5
