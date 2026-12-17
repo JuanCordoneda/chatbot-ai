@@ -203,7 +203,7 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         # La auditoría es mecánica y devuelve puntajes; no necesita el esfuerzo
         # alto de la generación, que es donde más aporta a la calidad editorial.
         extra_body=_extra_body(False, user_id, account_id, _MODEL_STANDARD,
-                               effort_override="low"),
+                               thinking_disabled=True),
     )
     _registrar_uso("auditoria", _MODEL_STANDARD, getattr(response, "usage", None),
                    client_id=client_id, shortcode=shortcode,
@@ -1288,7 +1288,7 @@ def _effort_para(user_id=None, account_id=None) -> str:
 
 
 def _extra_body(modo_keyword: bool, user_id=None, account_id=None, model=None,
-                effort_override=None) -> dict:
+                effort_override=None, thinking_disabled=False) -> dict:
     """Los kwargs de thinking/effort que el SDK pineado (anthropic 0.54.0) no
     expone. En modo keyword no hay nada que planear (es la misma palabra N veces):
     pensar solo suma latencia y tokens.
@@ -1306,7 +1306,7 @@ def _extra_body(modo_keyword: bool, user_id=None, account_id=None, model=None,
     # Fable 5.2 requiere thinking adaptativo y no admite apagarlo. Para Facu
     # prevalece el máximo de procesamiento solicitado aunque exista un override
     # global de CROW_THINKING.
-    if modo_keyword:
+    if modo_keyword or thinking_disabled:
         return {"thinking": {"type": "disabled"}}
     if (model or "").startswith("claude-fable-5-2"):
         return {"thinking": {"type": "adaptive"},
@@ -1357,9 +1357,9 @@ def _bloques(prompt: "_Prompt", image_b64: str, image_media_type: str) -> list |
     return bloques
 
 
-def generar_comentarios(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = "", effort_override=None) -> list[str]:
+def generar_comentarios(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = "", effort_override=None, fast_mode: bool = False) -> list[str]:
     comentarios: list[str] = []
-    for tipo, data in generar_comentarios_stream(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, image_b64=image_b64, image_media_type=image_media_type, client_gender=client_gender, client_quality=client_quality, n_imagenes=n_imagenes, keyword=keyword, shortcode=shortcode, cantidad=cantidad, account_id=account_id, user_id=user_id, quality_feedback=quality_feedback, effort_override=effort_override):
+    for tipo, data in generar_comentarios_stream(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, image_b64=image_b64, image_media_type=image_media_type, client_gender=client_gender, client_quality=client_quality, n_imagenes=n_imagenes, keyword=keyword, shortcode=shortcode, cantidad=cantidad, account_id=account_id, user_id=user_id, quality_feedback=quality_feedback, effort_override=effort_override, fast_mode=fast_mode):
         if tipo == "reset":
             comentarios = []          # la corrida anterior salió cortada: descartamos
         elif tipo == "comentario":
@@ -1367,7 +1367,7 @@ def generar_comentarios(caption: str, comentarios_existentes: list[str], client_
     return comentarios
 
 
-def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = "", effort_override=None):
+def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = "", effort_override=None, fast_mode: bool = False):
     """Yields (tipo, data): ("chunk", texto_parcial), ("comentario", linea_completa),
     ("descartado", linea_repetida) o ("reset", None) cuando una generación salió
     cortada y se reintenta desde cero (el consumidor debe descartar lo emitido
@@ -1390,10 +1390,12 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
     # del resto de los posts (queda solo la descripción visual en texto).
     has_image = bool(image_b64) and not modo_keyword and _VISION_EN_GENERACION
     # Escribir la misma palabra 40 veces no mejora con el modelo caro.
-    modelo = _MODEL_STANDARD if modo_keyword else _modelo(client_quality, account_id)
+    modelo = (_MODEL_STANDARD if modo_keyword or fast_mode
+              else _modelo(client_quality, account_id))
     esfuerzo = effort_override or _effort_para(user_id, account_id)
+    etiqueta_esfuerzo = "thinking=off" if fast_mode else f"effort={esfuerzo}"
     print(f"[ai] calidad={client_quality or 'standard'} modelo={modelo}"
-          + (f" effort={esfuerzo}" if not modo_keyword else "")
+          + (f" {etiqueta_esfuerzo}" if not modo_keyword else "")
           + f" user={user_id} account={account_id}"
           + (f" keyword={keyword!r}" if modo_keyword else ""), flush=True)
     prompt = _load_prompt_partes(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, has_image=has_image, client_gender=client_gender, n_imagenes=n_imagenes, keyword=keyword, cantidad=cantidad, quality_feedback=quality_feedback)
@@ -1414,7 +1416,8 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
 
     content = _bloques(prompt, image_b64 if has_image else "", image_media_type)
     extra = _extra_body(modo_keyword, user_id, account_id, modelo,
-                        effort_override=effort_override)
+                        effort_override=effort_override,
+                        thinking_disabled=fast_mode)
 
     # Comentarios que ya se le entregaron al consumidor y NO se van a descartar.
     # Si la tanda queda corta, la vuelta siguiente los pasa como "a evitar" y pide
@@ -1624,7 +1627,8 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
                       f"sigo con {_MODEL_FACU_FALLBACK}", flush=True)
                 modelo = _MODEL_FACU_FALLBACK
                 extra_intento = _extra_body(False, user_id, account_id, modelo,
-                                            effort_override=effort_override)
+                                            effort_override=effort_override,
+                                            thinking_disabled=fast_mode)
                 prev_motivo = f"modelo premium no disponible ({e})"
                 hubo_error = True
                 continue

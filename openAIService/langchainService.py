@@ -1054,10 +1054,10 @@ def procesar_post_web():
                     cantidad=cantidad_objetivo,
                     account_id=account_id, user_id=user_id,
                     quality_feedback=feedback,
-                    # El agente procesa tandas grandes en segundo plano. `low`
-                    # reduce el tiempo de pensamiento y deja `high` para el
-                    # panel manual de Facu, donde él espera revisar la tanda.
-                    effort_override="low" if automatic_agent else None,
+                    # El agente arma tandas grandes en segundo plano. Usa el
+                    # modelo estándar sin thinking para terminarlas rápido; el
+                    # panel manual de Facu conserva Fable 5.2 con esfuerzo high.
+                    fast_mode=automatic_agent,
                 ):
                     if job["cancelado"]:
                         print(f"[jobs] {job_id} cancelado por el usuario: corto la generación", flush=True)

@@ -107,9 +107,10 @@ Excepción para la cuenta de Facu:
   `high`. También se añadió un auditor editorial independiente, exclusivo para
   Facu: puntúa cada comentario y la tanda completa; solo aprueba si ambos llegan
   a 9/10 y no hay incumplimientos críticos. Si no aprueba, pide una revisión y
-  vuelve a evaluar. Para reducir la espera del agente automático, sus tandas usan
-  esfuerzo `low` y el auditor también usa `low`; la generación manual conserva
-  `high`. La descripción visual sigue usando `CROW_MODEL_VISION`.
+  vuelve a evaluar. Para que el agente automático responda rápido, sus tandas
+  usan `claude-sonnet-5` sin thinking; el auditor también corre sin thinking.
+  La generación manual de Facu conserva Fable 5.2 con esfuerzo `high`. La
+  descripción visual sigue usando `CROW_MODEL_VISION`.
 
 La calidad (`pro` / `standard`) se carga por cliente desde el admin. Subir de
 familia de modelo es cambiar estas variables y reiniciar el servicio: no hace
