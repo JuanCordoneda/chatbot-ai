@@ -122,6 +122,7 @@ function switchTab(name) {
   if (name === "uso") loadUso();
   if (name === "tokens") loadTokens();
   if (name === "mi-consumo") loadMiConsumoTokens();
+  if (name === "agentes-auto") loadAgentesAdmin();
   if (name === "usuarios") loadUsuarios();
   if (name === "pedidos") loadPedidos();
   if (name === "cola") loadCola();
@@ -1946,6 +1947,41 @@ async function loadVendedores() {
     renderVendedorSelect();
     renderKpis();
   } catch (e) { toast(e.message, "bad"); }
+}
+
+async function loadAgentesAdmin() {
+  const list = document.getElementById("agentes-admin-list");
+  if (!list) return;
+  list.innerHTML = '<div class="ax-skeleton"></div><div class="ax-skeleton"></div>';
+  try {
+    const { vendedores = [] } = await api("GET", "/api/admin/vendedores");
+    const items = [...vendedores].sort((a, b) => a.name.localeCompare(b.name));
+    if (!items.length) {
+      list.innerHTML = emptyState("No hay vendedores", "Las cuentas aparecerán acá cuando estén creadas.");
+      return;
+    }
+    list.innerHTML = items.map(v => {
+      const ag = v.agente_auto || {};
+      const estado = !ag.configurado
+        ? '<span class="ax-pill ax-pill--paused"><span class="ax-pdot"></span>Sin configurar</span>'
+        : ag.activo
+          ? '<span class="ax-pill ax-pill--active"><span class="ax-pdot"></span>Prendido</span>'
+          : '<span class="ax-pill ax-pill--off"><span class="ax-pdot"></span>Apagado</span>';
+      const perfiles = (ag.perfiles_ig || []).map(ig => "@" + esc(ig));
+      const detalle = ag.configurado
+        ? `Perfiles automatizados (${perfiles.length}): ${perfiles.join(", ") || "ninguno seleccionado"}`
+        : "El vendedor todavía no configuró el agente automático.";
+      return `<div class="ax-card">
+        <div class="ax-avatar" style="${avatarStyle(v.name)}">${esc((v.name || "?")[0].toUpperCase())}</div>
+        <div class="ax-main">
+          <div class="ax-name">${esc(v.name || "Vendedor")} ${estado}</div>
+          <div class="ax-sub">${esc(v.crm_email || "")}<br>${detalle}</div>
+        </div>
+      </div>`;
+    }).join("");
+  } catch (e) {
+    list.innerHTML = emptyState("No pude cargar los agentes", e.message);
+  }
 }
 
 function renderVendedores() {

@@ -1301,6 +1301,7 @@
         <div class="ax-tab" data-tab="pedidos" onclick="switchTab('pedidos')">Pedidos <span class="ax-cnt" id="tab-ped-cnt">0</span></div>
         <div class="ax-tab" data-tab="usuarios" onclick="switchTab('usuarios')">Usuarios <span class="ax-cnt" id="tab-usr-cnt">0</span></div>
         <div class="ax-tab" data-tab="vendedores" onclick="switchTab('vendedores')">Vendedores <span class="ax-cnt" id="tab-ven-cnt">0</span></div>
+        <div class="ax-tab" data-tab="agentes-auto" onclick="switchTab('agentes-auto')">Agentes</div>
         <!-- La sesión de Instagram del scraper. Vive en el panel porque cuando
              se cae hay que renovarla YA, y antes eso exigía una Mac concreta. -->
         <div class="ax-tab" data-tab="instagram" onclick="switchTab('instagram')">Instagram <span class="ax-cnt" id="tab-ig-cnt">0</span></div>
@@ -1472,6 +1473,14 @@
         </button>
       </div>
       <div class="ax-list" id="vendedores-list"></div>
+    </section>
+
+    <section class="ax-panel" id="panel-agentes-auto">
+      <div class="ax-toolbar">
+        <div class="ax-ig-hint">Estado de automatización y perfiles de Instagram seleccionados por cada vendedor.</div>
+        <button class="ax-btn" onclick="loadAgentesAdmin()">Actualizar</button>
+      </div>
+      <div class="ax-list" id="agentes-admin-list"></div>
     </section>
 
     <!-- Sesiones de Instagram del scraper: el estado de ahora y las cuentas
