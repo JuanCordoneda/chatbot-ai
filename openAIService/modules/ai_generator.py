@@ -1,3 +1,4 @@
+import json
 import os
 import random
 import re
@@ -123,6 +124,137 @@ def _registrar_uso(kind: str, model: str, usage, *, intento: int = 1,
         )
     except Exception as e:
         print(f"[tokens] no se pudo registrar en DB: {e}", flush=True)
+
+
+_AUDITOR_PESOS = {
+    "relevance": 15,
+    "naturalness": 15,
+    "content_accuracy": 10,
+    "instruction_compliance": 15,
+    "contextual_humor": 10,
+    "hype": 5,
+    "question_quality": 10,
+    "conceptual_diversity": 10,
+    "no_filler": 5,
+    "authenticity": 5,
+}
+
+
+def _auditar_tanda_facu(comments, *, caption="", transcription="",
+                        photo_description="", account_id=None, user_id=None,
+                        client_id=None, shortcode=""):
+    """Audita comentarios de Facu con una rúbrica ponderada, sin perfil de marca.
+
+    La puntuación no se delega al generador: se ejecuta una llamada separada y
+    la aprobación la calcula este código con los criterios y umbrales acordados.
+    """
+    if not comments:
+        raise ValueError("No hay comentarios para auditar.")
+    criterios = "\n".join(
+        f'- "{nombre}": {peso}%' for nombre, peso in _AUDITOR_PESOS.items())
+    numbered = "\n".join(f"{i}. {str(c).strip()}" for i, c in enumerate(comments, 1))
+    post_context = (
+        f"Caption:\n{caption or '(no disponible)'}\n\n"
+        f"Transcripción:\n{transcription or '(no disponible)'}\n\n"
+        f"Descripción visual:\n{photo_description or '(no disponible)'}"
+    )
+    prompt = (
+        "Sos un auditor editorial independiente. Evaluá exclusivamente la calidad "
+        "de esta tanda de comentarios contra el contenido provisto. No uses ni "
+        "inventes información sobre el perfil o la persona que publicó el post. "
+        "No generes una tanda nueva.\n\n"
+        "Puntuá la tanda completa de 0 a 10 en estos criterios y pesos:\n"
+        f"{criterios}\n\n"
+        "Criterios: relevancia concreta al contenido; naturalidad en el idioma y "
+        "registro que muestra el post; precisión de afirmaciones comprobables; "
+        "cumplimiento del contexto y de las instrucciones de generación expresadas "
+        "en esta solicitud; humor solo si corresponde al tono; hype solo si encaja; "
+        "preguntas útiles y específicas; variedad de ideas y funciones; ausencia "
+        "de relleno y repetición; autenticidad, sin presentar experiencias "
+        "personales o testimonios inventados como hechos. No penalices por faltar "
+        "humor o hype cuando el contenido sea serio.\n"
+        "Calculá cada puntuación de criterio de forma independiente. Para precisión "
+        "o autenticidad, algo que no pueda verificarse con el material disponible "
+        "no es automáticamente falso; señalalo como no verificable. Marcá como "
+        "violación crítica solo un error factual claro, una experiencia inventada "
+        "presentada como real o un incumplimiento explícito grave.\n\n"
+        "Puntuá TAMBIÉN cada comentario individual de 0 a 10 en relevancia, "
+        "naturalidad, precisión, autenticidad y cumplimiento. En `comment_scores`, "
+        "devolvé exactamente una entrada por comentario, en el mismo orden. "
+        "`score` es una nota global individual. En `issue`, escribe una razón breve "
+        "solo si la nota es inferior a 9 o existe una violación.\n\n"
+        "Respondé solo JSON válido con esta forma:\n"
+        '{"criterion_scores":{"relevance":0,"naturalness":0,'
+        '"content_accuracy":0,"instruction_compliance":0,'
+        '"contextual_humor":0,"hype":0,"question_quality":0,'
+        '"conceptual_diversity":0,"no_filler":0,"authenticity":0},'
+        '"comment_scores":[{"index":1,"score":0,"critical":false,"issue":""}],'
+        '"critical_violations":[],"revision_notes":[]}\n\n'
+        f"CONTEXTO DEL POST\n{post_context}\n\n"
+        f"TANDA A EVALUAR ({len(comments)} comentarios)\n{numbered}"
+    )
+    response = _client.messages.create(
+        model=_MODEL_STANDARD,
+        max_tokens=6000,
+        messages=[{"role": "user", "content": prompt}],
+        extra_body=_extra_body(False, user_id, account_id, _MODEL_STANDARD),
+    )
+    _registrar_uso("auditoria", _MODEL_STANDARD, getattr(response, "usage", None),
+                   client_id=client_id, shortcode=shortcode,
+                   account_id=account_id, user_id=user_id)
+    raw = "".join(b.text for b in response.content if b.type == "text").strip()
+    try:
+        result = json.loads(raw)
+    except json.JSONDecodeError:
+        start, end = raw.find("{"), raw.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("El auditor no devolvió un JSON válido.")
+        result = json.loads(raw[start:end + 1])
+
+    scores = result.get("criterion_scores") or {}
+    if set(scores) != set(_AUDITOR_PESOS):
+        raise ValueError("La auditoría no devolvió todos los criterios puntuados.")
+    scores = {k: max(0.0, min(10.0, float(v))) for k, v in scores.items()}
+    overall_raw = sum(scores[k] * weight for k, weight in _AUDITOR_PESOS.items()) / 100
+    overall = round(overall_raw, 1)
+
+    per_comment = result.get("comment_scores") or []
+    if len(per_comment) != len(comments):
+        raise ValueError("La auditoría no puntuó todos los comentarios.")
+    per_comment = sorted(per_comment, key=lambda x: int(x.get("index", 0)))
+    if [int(x.get("index", 0)) for x in per_comment] != list(range(1, len(comments) + 1)):
+        raise ValueError("La auditoría devolvió índices de comentario inválidos.")
+    for item in per_comment:
+        item["score"] = max(0.0, min(10.0, float(item["score"])))
+
+    critical = list(result.get("critical_violations") or [])
+    critical.extend(
+        f'Comentario #{x["index"]}: {x.get("issue") or "violación crítica"}'
+        for x in per_comment if x.get("critical")
+    )
+    bajos = [x for x in per_comment if x["score"] < 9]
+    aprobada = overall_raw >= 9 and not bajos and not critical
+    feedback = []
+    low_criteria = [f"{k}={scores[k]:.1f}" for k in _AUDITOR_PESOS if scores[k] < 9]
+    if low_criteria:
+        feedback.append("Criterios bajo 9: " + ", ".join(low_criteria))
+    if bajos:
+        feedback.append("Reemplazá/corregí comentarios: " + "; ".join(
+            f'#{x["index"]} ({x["score"]:.1f}): {x.get("issue") or "no alcanza el estándar"}'
+            for x in bajos
+        ))
+    if critical:
+        feedback.append("Violaciones críticas a corregir: " + "; ".join(map(str, critical)))
+    for note in result.get("revision_notes") or []:
+        feedback.append(str(note))
+    return {
+        "score": overall,
+        "criterion_scores": scores,
+        "comment_scores": per_comment,
+        "critical_violations": critical,
+        "approved": aprobada,
+        "feedback": "\n".join(feedback),
+    }
 
 
 def _es_cuenta_facu(account_id) -> bool:
@@ -389,13 +521,10 @@ _FACU_QUALITY_RUBRIC = (
     "no inventes temas ni datos.\n"
     "Antes de entregar, evaluá la tanda completa como una unidad: relevancia "
     "específica al reel, cobertura de sus ideas principales, variedad de ángulos "
-    "y voces, naturalidad y ausencia de repetición. Puntúa internamente cada "
-    "comentario y la tanda completa del 0 al 10 en esos criterios. Cada comentario "
-    "debe quedar en 9 o más y la tanda completa también; si alguno queda debajo, "
-    "reescribí lo necesario y volvé a revisar antes de responder. No muestres las "
-    "notas ni expliques la revisión: devolvé solo la salida solicitada. La meta "
-    "es que tanto cada línea como la tanda completa merezcan la mayor puntuación "
-    "posible, no solo que cada comentario suelto suene bien."
+    "y voces, naturalidad y ausencia de repetición. La tanda completa se someterá "
+    "a una auditoría editorial independiente antes de mostrarse; aplicá máxima "
+    "atención a la pertinencia y la variedad, y no agregues datos o experiencias "
+    "personales que el contenido no respalde."
 )
 
 
@@ -750,7 +879,7 @@ class _Prompt:
         self.cacheable = cacheable
 
 
-def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, account_id: int | None = None, has_image: bool = False, client_gender=None, n_imagenes: int = 1, keyword: str = "", cantidad: int = 0) -> _Prompt:
+def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, account_id: int | None = None, has_image: bool = False, client_gender=None, n_imagenes: int = 1, keyword: str = "", cantidad: int = 0, quality_feedback: str = "") -> _Prompt:
     # Modo keyword: camino aparte y completo (ver KEYWORD_CLIENT_ID). Nada del
     # contexto del post entra acá. No se cachea: son ~500 tokens, por debajo del
     # mínimo cacheable de la API, así que el marcador no haría nada.
@@ -871,6 +1000,14 @@ def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_
             "Tienen que aportar ideas, vocabulario y estructuras diferentes.\n"
             "Comentarios ya generados (NO repetir ni parafrasear):\n---\n"
             f"{evitar_str}\n---"
+        )
+
+    if quality_feedback:
+        prompt += (
+            "\n\nCORRECCIONES DE LA AUDITORÍA EDITORIAL INDEPENDIENTE. "
+            "La tanda anterior fue rechazada. Aplicá estos cambios concretos, "
+            "manteniendo las instrucciones originales y sin repetir la tanda "
+            "rechazada:\n" + quality_feedback.strip()
         )
 
     if _es_cuenta_facu(account_id):
@@ -1127,7 +1264,7 @@ def _lista_ids(var: str) -> frozenset:
 
 _EFFORT_LOW_USERS = _lista_ids("CROW_EFFORT_LOW_USERS")
 _EFFORT_LOW_ACCOUNTS = _lista_ids("CROW_EFFORT_LOW_ACCOUNTS")
-_EFFORT_FACU = os.environ.get("CROW_EFFORT_FACU", "max").strip().lower()
+_EFFORT_FACU = os.environ.get("CROW_EFFORT_FACU", "high").strip().lower()
 
 
 def _effort_para(user_id=None, account_id=None) -> str:
@@ -1211,9 +1348,9 @@ def _bloques(prompt: "_Prompt", image_b64: str, image_media_type: str) -> list |
     return bloques
 
 
-def generar_comentarios(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None) -> list[str]:
+def generar_comentarios(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = "") -> list[str]:
     comentarios: list[str] = []
-    for tipo, data in generar_comentarios_stream(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, image_b64=image_b64, image_media_type=image_media_type, client_gender=client_gender, client_quality=client_quality, n_imagenes=n_imagenes, keyword=keyword, shortcode=shortcode, cantidad=cantidad, account_id=account_id, user_id=user_id):
+    for tipo, data in generar_comentarios_stream(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, image_b64=image_b64, image_media_type=image_media_type, client_gender=client_gender, client_quality=client_quality, n_imagenes=n_imagenes, keyword=keyword, shortcode=shortcode, cantidad=cantidad, account_id=account_id, user_id=user_id, quality_feedback=quality_feedback):
         if tipo == "reset":
             comentarios = []          # la corrida anterior salió cortada: descartamos
         elif tipo == "comentario":
@@ -1221,7 +1358,7 @@ def generar_comentarios(caption: str, comentarios_existentes: list[str], client_
     return comentarios
 
 
-def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None):
+def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = ""):
     """Yields (tipo, data): ("chunk", texto_parcial), ("comentario", linea_completa),
     ("descartado", linea_repetida) o ("reset", None) cuando una generación salió
     cortada y se reintenta desde cero (el consumidor debe descartar lo emitido
@@ -1249,7 +1386,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
           + (f" effort={_effort_para(user_id, account_id)}" if not modo_keyword else "")
           + f" user={user_id} account={account_id}"
           + (f" keyword={keyword!r}" if modo_keyword else ""), flush=True)
-    prompt = _load_prompt_partes(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, has_image=has_image, client_gender=client_gender, n_imagenes=n_imagenes, keyword=keyword, cantidad=cantidad)
+    prompt = _load_prompt_partes(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, has_image=has_image, client_gender=client_gender, n_imagenes=n_imagenes, keyword=keyword, cantidad=cantidad, quality_feedback=quality_feedback)
 
     # Cuántos comentarios se pidieron de verdad. Sirve para dos cosas: saber
     # cuántos faltan si la tanda queda corta, y no pedir 70 cuando el cliente
@@ -1332,7 +1469,8 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
                     photo_description, is_video, (evitar or []) + acumulados,
                     has_image=has_image, client_gender=client_gender,
                     n_imagenes=n_imagenes, keyword=keyword,
-                    cantidad=max(1, cantidad_pedida - len(acumulados)))
+                    cantidad=max(1, cantidad_pedida - len(acumulados)),
+                    quality_feedback=quality_feedback)
                 content = _bloques(prompt, image_b64 if has_image else "", image_media_type)
             else:
                 yield ("reset", None)

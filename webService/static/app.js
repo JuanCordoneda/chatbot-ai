@@ -1771,7 +1771,18 @@ function finalizarStream(meta) {
   finalizarChunk();
   hide("loading-overlay");
   document.getElementById("stream-status").textContent = "";
-  document.getElementById("status-listo").classList.remove("hidden");
+  const badgeListo = document.getElementById("status-listo");
+  const auditoria = meta.auditoria_comentarios;
+  if (auditoria && auditoria.aprobada) {
+    badgeListo.textContent = `✓ Listo · Calidad ${Number(auditoria.score).toFixed(1)}/10`;
+    badgeListo.title = (auditoria.puntajes_individuales || [])
+      .map(x => `Comentario ${x.indice}: ${Number(x.score).toFixed(1)}/10`)
+      .join("\n");
+  } else {
+    badgeListo.textContent = "✓ Listo";
+    badgeListo.title = "";
+  }
+  badgeListo.classList.remove("hidden");
   const btnCargar = document.getElementById("btn-cargar-mas");
   if (btnCargar) btnCargar.classList.remove("hidden");
 

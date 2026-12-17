@@ -846,7 +846,10 @@ def procesar_post_web():
 
     def run():
         from modules.post_processor import scrape_post
-        from modules.ai_generator import generar_comentarios_stream, GENERIC_CLIENT_ID
+        from modules.ai_generator import (
+            generar_comentarios_stream, GENERIC_CLIENT_ID,
+            _auditar_tanda_facu, _es_cuenta_facu,
+        )
         from modules.engagement_flow import (detectar_cliente, alias_owner,
                                              resolver_cliente_del_post)
 
@@ -1029,47 +1032,119 @@ def procesar_post_web():
                 return
 
             t1 = time.time()
-            job["progreso"].append("Generando comentarios con IA...")
-            for tipo, data in generar_comentarios_stream(
-                post_data.caption, post_data.comments, prompt_client_id,
-                post_data.transcription, post_data.photo_description,
-                post_data.is_video, evitar,
-                image_b64=post_data.image_b64,
-                image_media_type=post_data.image_media_type,
-                client_gender=client_gender,
-                client_quality=client_quality,
-                n_imagenes=post_data.n_imagenes,
-                keyword=keyword,
-                shortcode=post_data.shortcode,
-                # Cuántos pedirle a la IA sale del objetivo ya sorteado de este
-                # post (verificados + comunes + reserva), no de un 70 fijo ni del
-                # máximo teórico de los rangos. En "Cargar más" no se toca: el
-                # vendedor ya cubrió el objetivo y lo que quiere es más resto.
-                cantidad=0 if evitar else _cantidad_a_pedir(_objetivos_del_post(ranges)),
-                # Quién paga esta tanda: alimenta el panel de gasto por vendedor.
-                account_id=account_id, user_id=user_id,
-            ):
-                # Cortar acá deja de consumir el stream de la API: la conexión
-                # se cierra al salir del for y no se generan más comentarios.
+            auditar_facu = _es_cuenta_facu(account_id) and not keyword
+            cantidad_objetivo = (0 if evitar else
+                                 _cantidad_a_pedir(_objetivos_del_post(ranges)))
+
+            def _generar_y_guardar_comentarios(evitar_actual, feedback="", retener=False):
+                """Consume una tanda. La de Facu se retiene hasta aprobar la auditoría."""
+                salida = []
+                for tipo, data in generar_comentarios_stream(
+                    post_data.caption, post_data.comments, prompt_client_id,
+                    post_data.transcription, post_data.photo_description,
+                    post_data.is_video, evitar_actual,
+                    image_b64=post_data.image_b64,
+                    image_media_type=post_data.image_media_type,
+                    client_gender=client_gender,
+                    client_quality=client_quality,
+                    n_imagenes=post_data.n_imagenes,
+                    keyword=keyword,
+                    shortcode=post_data.shortcode,
+                    cantidad=cantidad_objetivo,
+                    account_id=account_id, user_id=user_id,
+                    quality_feedback=feedback,
+                ):
+                    if job["cancelado"]:
+                        print(f"[jobs] {job_id} cancelado por el usuario: corto la generación", flush=True)
+                        job["progreso"].append("Generación cortada: ya publicaste los seleccionados.")
+                        return salida, True
+                    if tipo == "chunk":
+                        if not retener:
+                            job["current_chunk"] += data
+                    elif tipo == "comentario":
+                        if retener:
+                            salida.append(data)
+                        else:
+                            job["comentarios"].append(data)
+                            job["current_chunk"] = ""
+                    elif tipo == "descartado":
+                        if not retener:
+                            job["current_chunk"] = ""
+                    elif tipo == "reset":
+                        if retener:
+                            salida = []
+                        else:
+                            job["comentarios"] = []
+                            job["current_chunk"] = ""
+                        job["resets"] += 1
+                return salida, False
+
+            job["progreso"].append(
+                "Generando comentarios con IA..." +
+                (" Se auditará la tanda antes de mostrarla." if auditar_facu else ""))
+
+            if auditar_facu:
+                evitar_revision = list(evitar or [])
+                feedback = ""
+                aprobada = False
+                ultima_nota = None
+                for revision in range(2):  # generación inicial + una revisión
+                    candidatos, cancelado = _generar_y_guardar_comentarios(
+                        evitar_revision, feedback, retener=True)
+                    if cancelado:
+                        break
+                    job["current_chunk"] = ""
+                    job["progreso"].append(
+                        f"Auditoría editorial de Facu ({revision + 1}/2)...")
+                    auditoria = _auditar_tanda_facu(
+                        candidatos, caption=post_data.caption,
+                        transcription=post_data.transcription,
+                        photo_description=post_data.photo_description,
+                        account_id=account_id, user_id=user_id,
+                        client_id=prompt_client_id, shortcode=post_data.shortcode)
+                    ultima_nota = auditoria["score"]
+                    job["meta"]["auditoria_comentarios"] = {
+                        "score": auditoria["score"],
+                        "aprobada": auditoria["approved"],
+                        "criterios": auditoria["criterion_scores"],
+                        "puntajes_individuales": [
+                            {"indice": x["index"], "score": x["score"],
+                             "critico": bool(x.get("critical")),
+                             "observacion": x.get("issue", "")}
+                            for x in auditoria["comment_scores"]
+                        ],
+                        "comentarios_menor_a_9": sum(
+                            x["score"] < 9 for x in auditoria["comment_scores"]),
+                        "incumplimientos_criticos": len(auditoria["critical_violations"]),
+                    }
+                    if auditoria["approved"]:
+                        job["comentarios"] = candidatos
+                        job["progreso"].append(
+                            f"✅ Auditoría aprobada: {ultima_nota:.1f}/10; "
+                            "todos los comentarios quedaron en 9/10 o más y no hay incumplimientos críticos.")
+                        aprobada = True
+                        break
+                    job["progreso"].append(
+                        f"Auditoría: {ultima_nota:.1f}/10; se revisará la tanda "
+                        "porque no alcanzó el estándar de Facu.")
+                    if revision == 0:
+                        feedback = auditoria["feedback"] or (
+                            "Aumentá la relevancia, variedad, precisión y naturalidad "
+                            "hasta que cada comentario y la tanda superen 9/10.")
+                        evitar_revision.extend(candidatos)
                 if job["cancelado"]:
-                    print(f"[jobs] {job_id} cancelado por el usuario: corto la generación", flush=True)
-                    job["progreso"].append("Generación cortada: ya publicaste los seleccionados.")
-                    break
-                if tipo == "chunk":
-                    job["current_chunk"] += data
-                elif tipo == "comentario":
-                    job["comentarios"].append(data)
-                    job["current_chunk"] = ""
-                elif tipo == "descartado":
-                    # Comentario repetido: no entra en la tanda. Lo único que hay
-                    # que hacer es limpiar el texto que se venía escribiendo en
-                    # vivo, o quedaría pegado adelante del comentario siguiente.
-                    job["current_chunk"] = ""
-                elif tipo == "reset":
-                    # la generación salió cortada y se reintenta: descartamos lo emitido
                     job["comentarios"] = []
-                    job["current_chunk"] = ""
-                    job["resets"] += 1
+                elif not aprobada:
+                    motivo = (f"La tanda no superó la auditoría de Facu "
+                              f"(última nota: {ultima_nota if ultima_nota is not None else 'sin nota'}/10). "
+                              "No se entregó; volvé a generar para intentar otra tanda.")
+                    job["error"] = motivo
+                    job["error_info"] = {"mensaje": motivo, "motivo": "quality_rejected",
+                                         "reintentable": True}
+                    job["done"] = True
+                    return
+            else:
+                _generar_y_guardar_comentarios(evitar)
             # Modo palabra clave: lo que la IA aporta son las FORMAS de escritura;
             # la cantidad la ponemos nosotros repitiendo cada una N veces.
             if keyword and not job["cancelado"]:
