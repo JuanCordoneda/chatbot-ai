@@ -1270,7 +1270,7 @@ def _lista_ids(var: str) -> frozenset:
 
 _EFFORT_LOW_USERS = _lista_ids("CROW_EFFORT_LOW_USERS")
 _EFFORT_LOW_ACCOUNTS = _lista_ids("CROW_EFFORT_LOW_ACCOUNTS")
-_EFFORT_FACU = os.environ.get("CROW_EFFORT_FACU", "high").strip().lower()
+_EFFORT_FACU = os.environ.get("CROW_EFFORT_FACU", "low").strip().lower()
 
 
 def _effort_para(user_id=None, account_id=None) -> str:

@@ -95,7 +95,7 @@ Modelos de IA (opcionales — si no se setean, valen los defaults):
 Excepción para la cuenta de Facu:
 
 - La cuenta cuyo slug es `growi-facu` genera comentarios manuales con
-  `claude-fable-5-2` y esfuerzo `high`, sin importar si cada cliente figura como
+  `claude-fable-5-2` y esfuerzo `low`, sin importar si cada cliente figura como
   estándar o pro.
   Es una excepción de cuenta; las otras cuentas siguen usando su calidad habitual.
 - Si la API no tiene habilitado Fable 5.2, la generación cambia automáticamente
@@ -104,13 +104,13 @@ Excepción para la cuenta de Facu:
 - Se puede cambiar con `CROW_FACU_ACCOUNT_SLUG`, `CROW_MODEL_FACU` y
   `CROW_EFFORT_FACU`. El valor por defecto del modelo es Fable 5.2, el modelo
   que Anthropic recomienda para razonamiento exigente; el esfuerzo por defecto es
-  `high`. También se añadió un auditor editorial independiente, exclusivo para
+  `low` para contener tokens de razonamiento. También se añadió un auditor editorial independiente, exclusivo para
   Facu: puntúa cada comentario y la tanda completa; solo aprueba si ambos llegan
   a 9/10 y no hay incumplimientos críticos. Si no aprueba, pide una revisión y
   vuelve a evaluar. Para que el agente automático responda rápido, sus tandas
   usan `claude-sonnet-5` sin thinking; el auditor también corre sin thinking.
-  La generación manual de Facu conserva Fable 5.2 con esfuerzo `high`. La
-  descripción visual sigue usando `CROW_MODEL_VISION`.
+  La generación manual de Facu usa Fable 5.2 con esfuerzo `low`; la descripción
+  visual sigue usando `CROW_MODEL_VISION`.
 
 La calidad (`pro` / `standard`) se carga por cliente desde el admin. Subir de
 familia de modelo es cambiar estas variables y reiniciar el servicio: no hace

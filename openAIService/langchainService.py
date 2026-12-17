@@ -1056,7 +1056,7 @@ def procesar_post_web():
                     quality_feedback=feedback,
                     # El agente arma tandas grandes en segundo plano. Usa el
                     # modelo estándar sin thinking para terminarlas rápido; el
-                    # panel manual de Facu conserva Fable 5.2 con esfuerzo high.
+                    # panel manual de Facu conserva Fable 5.2 con thinking low.
                     fast_mode=automatic_agent,
                 ):
                     if job["cancelado"]:
