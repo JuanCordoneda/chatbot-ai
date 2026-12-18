@@ -2292,12 +2292,11 @@ function renderTokChart(serie) {
   }).join("");
 }
 
-// Lo que Anthropic facturó, al lado de lo que estimamos. La brecha es la señal:
-// si se abre, la tabla de precios del código quedó vieja (o alguien más está
-// usando la misma API key).
+// Lugar reservado para la facturación real del proveedor. Mientras no se conecte
+// la API de costos de OpenAI, el panel muestra solo el estimado por tokens.
 function kpiFacturado(f, estimado) {
   if (!f || !f.disponible) {
-    return `<div class="ax-tok-kpi"><b>—</b><span>Facturado: falta ANTHROPIC_ADMIN_KEY</span></div>`;
+    return `<div class="ax-tok-kpi"><b>—</b><span>Facturación real no conectada</span></div>`;
   }
   if (f.error) {
     return `<div class="ax-tok-kpi ax-tok-kpi--warn"><b>—</b><span>${esc(f.error)}</span></div>`;
@@ -2311,7 +2310,7 @@ function kpiFacturado(f, estimado) {
   const signo = desvio > 0 ? "+" : "";
   return `<div class="ax-tok-kpi ${alerta ? "ax-tok-kpi--warn" : ""}">
     <b>${usd(real)}</b>
-    <span>Facturado por Anthropic${desvio !== null ? ` · estimamos ${signo}${desvio.toFixed(0)}%` : ""}</span>
+    <span>Facturado por OpenAI${desvio !== null ? ` · estimamos ${signo}${desvio.toFixed(0)}%` : ""}</span>
   </div>`;
 }
 

@@ -86,11 +86,15 @@ opcionales:
 
 Modelos de IA (opcionales — si no se setean, valen los defaults):
 
-- CROW_MODEL_PRO: modelo de los clientes marcados **Pro** en el admin. Default `claude-opus-4-8`.
-- CROW_MODEL_STANDARD: modelo de los clientes **Estándar**. Default `claude-sonnet-5`.
+- `OPENAI_API_KEY`: clave de OpenAI Platform para los servicios `openai` y `chatbot-ai`.
+- CROW_MODEL_PRO: modelo de los clientes marcados **Pro** en el admin. Default `gpt-6.2-sol`.
+- CROW_MODEL_STANDARD: modelo de los clientes **Estándar**. Default `gpt-6.1-terra`.
 - CROW_MODEL_VISION: modelo que describe la imagen del post. Default: el estándar.
   Es una llamada corta por post y no mejora con el modelo caro, por eso va aparte
   de la calidad del cliente.
+- CROW_MODEL_AUDITOR: modelo de auditoría de comentarios. Default `gpt-6.2-sol`.
+- CROW_MODEL_WHATSAPP: modelo de respuestas y reservas por WhatsApp. Default `gpt-6.1-terra`.
+- CROW_MODEL_PROMPT_ASSISTANT: modelo que propone cambios de prompts en el admin. Default `gpt-6.2-sol`.
 
 Facu vuelve al enrutamiento habitual por calidad del cliente: **Pro** usa
 `CROW_MODEL_PRO` y **Estándar** usa `CROW_MODEL_STANDARD`, con los mismos
@@ -98,6 +102,9 @@ defaults que el resto de las cuentas. Se mantiene el auditor editorial exclusivo
 de Facu: puntúa cada comentario y la tanda completa, exige 9/10 y revisa las
 tandas que no alcanzan ese umbral. La descripción visual sigue usando
 `CROW_MODEL_VISION`.
+
+OpenAI API se factura por separado del plan de ChatGPT o Codex. Configurá límites
+de gasto en OpenAI Platform antes de habilitar la clave en producción.
 
 La calidad (`pro` / `standard`) se carga por cliente desde el admin. Subir de
 familia de modelo es cambiar estas variables y reiniciar el servicio: no hace

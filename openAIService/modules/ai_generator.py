@@ -4,7 +4,8 @@ import random
 import re
 import time
 import unicodedata
-import anthropic
+from types import SimpleNamespace
+from openai import OpenAI
 from pathlib import Path
 
 # Quién decide qué es un encabezado de género lo sabe common/ordenes: es el
@@ -13,8 +14,13 @@ from pathlib import Path
 from common.ordenes import es_header_genero
 from common import idioma as _idioma
 
-# max_retries alto: el SDK reintenta solo los 429/529 (overloaded) al abrir el stream
-_client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"), max_retries=4)
+def _client() -> OpenAI:
+    key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+    if not key:
+        raise RuntimeError("Falta OPENAI_API_KEY en el servicio openai")
+    return OpenAI(api_key=key, max_retries=2)
+
+
 _PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
 # Calidad del motor por cliente. Cada cliente tiene asignado "pro" o "standard"
@@ -23,8 +29,9 @@ _PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 #
 # Van por env var a propósito: subir de familia de modelo es cambiar una
 # variable y reiniciar, no tocar código y redeployar.
-_MODEL_PRO = os.environ.get("CROW_MODEL_PRO", "claude-opus-4-8")
-_MODEL_STANDARD = os.environ.get("CROW_MODEL_STANDARD", "claude-sonnet-5")
+_MODEL_PRO = os.environ.get("CROW_MODEL_PRO", "gpt-6.2-sol")
+_MODEL_STANDARD = os.environ.get("CROW_MODEL_STANDARD", "gpt-6.1-terra")
+_MODEL_AUDITOR = os.environ.get("CROW_MODEL_AUDITOR", "gpt-6.2-sol")
 _FACU_ACCOUNT_SLUG = os.environ.get("CROW_FACU_ACCOUNT_SLUG", "growi-facu").strip().lower()
 
 # La descripción de la foto NO usa el modelo del cliente: describir en 5
@@ -49,35 +56,77 @@ _ETIQUETA_CONJUNTO = _idioma.ETIQUETA_CONJUNTO
 # después pasa a 3/15. Por eso las tarifas son overridables por env var: cuando
 # cambie, se toca la variable y listo, sin redeploy.
 _PRECIOS = {
-    "claude-sonnet-5": (3.00, 15.00),
-    "claude-opus-4-8": (5.00, 25.00),
-    "claude-opus-5": (5.00, 25.00),
-    "claude-opus-5-5": (4.00, 20.00),
-    "claude-fable-5-2": (8.00, 40.00),
-    "claude-haiku-4-5": (1.00, 5.00),
+    # input, output, multiplicador de input cacheado (tarifa estándar * factor).
+    "gpt-6.2-sol": (2.00, 10.00, 0.05),
+    "gpt-6.1-terra": (1.00, 5.00, 0.05),
+    "gpt-6-luna": (0.10, 0.50, 0.10),
 }
 
 
-def _tarifa(model: str) -> tuple[float, float]:
-    """(precio_entrada, precio_salida) por millón de tokens para este modelo.
-    Un modelo desconocido devuelve (0, 0): preferimos un costo en 0 —evidente al
+def _tarifa(model: str) -> tuple[float, float, float]:
+    """(entrada, salida, factor de input cacheado) por millón de tokens.
+    Un modelo desconocido devuelve precio 0 —evidente al
     mirar el reporte— antes que inventar una tarifa que no es."""
     env = os.environ.get(f"CROW_PRECIO_{model.replace('-', '_').upper()}", "").strip()
     if env:
         try:
-            entrada, salida = (float(x) for x in env.split("/", 1))
-            return entrada, salida
+            partes = [float(x) for x in env.split("/")]
+            if len(partes) == 2:
+                return partes[0], partes[1], 0.1
+            if len(partes) == 3:
+                return partes[0], partes[1], partes[2]
+            raise ValueError("se esperaban 2 o 3 valores")
         except ValueError:
             print(f"[tokens] CROW_PRECIO_* inválido para {model}: {env!r}", flush=True)
     base = _PRECIOS.get(model)
     if base is None:
-        # Los IDs pueden venir con sufijo de fecha (claude-haiku-4-5-20251001).
+        # Los IDs pueden venir con sufijo de snapshot.
         for k, v in _PRECIOS.items():
             if model.startswith(k):
                 return v
         print(f"[tokens] sin tarifa para el modelo {model!r}: costo queda en 0", flush=True)
-        return (0.0, 0.0)
+        return (0.0, 0.0, 0.0)
     return base
+
+
+def _usage_openai(usage):
+    """Adapta el usage de Responses al formato local y separa el caché del input."""
+    if usage is None:
+        return None
+    total_in = int(getattr(usage, "input_tokens", 0) or 0)
+    details = getattr(usage, "input_tokens_details", None)
+    cache = int(getattr(details, "cached_tokens", 0) or 0)
+    return SimpleNamespace(
+        input_tokens=max(0, total_in - cache),
+        output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+        cache_read_input_tokens=cache,
+        cache_creation_input_tokens=0,
+    )
+
+
+def _openai_content(content):
+    """Convierte los bloques de prompt internos a los bloques de Responses API."""
+    if isinstance(content, str):
+        return [{"type": "input_text", "text": content}]
+    out = []
+    for block in content or []:
+        if block.get("type") == "text":
+            out.append({"type": "input_text", "text": block.get("text", "")})
+        elif block.get("type") == "image":
+            source = block.get("source") or {}
+            data = source.get("data") or ""
+            media = source.get("media_type") or "image/jpeg"
+            out.append({"type": "input_image",
+                        "image_url": f"data:{media};base64,{data}"})
+    return out
+
+
+def _es_rechazo_openai(response) -> bool:
+    for item in getattr(response, "output", []) or []:
+        for content in getattr(item, "content", []) or []:
+            if getattr(content, "type", "") == "refusal":
+                return True
+    return False
 
 
 def _registrar_uso(kind: str, model: str, usage, *, intento: int = 1,
@@ -96,9 +145,8 @@ def _registrar_uso(kind: str, model: str, usage, *, intento: int = 1,
         salida = int(getattr(usage, "output_tokens", 0) or 0)
         cache_read = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
         cache_write = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
-        p_in, p_out = _tarifa(model)
-        # Los cacheados se facturan aparte: lectura ~0.1x, escritura ~1.25x.
-        costo = ((entrada + cache_read * 0.1 + cache_write * 1.25) / 1e6 * p_in
+        p_in, p_out, p_cache = _tarifa(model)
+        costo = ((entrada + cache_read * p_cache + cache_write * 1.25) / 1e6 * p_in
                  + salida / 1e6 * p_out)
         print(f"[tokens] {kind} modelo={model} intento={intento} "
               f"in={entrada} out={salida} cache_r={cache_read} cache_w={cache_write} "
@@ -192,21 +240,20 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         f"CONTEXTO DEL POST\n{post_context}\n\n"
         f"TANDA A EVALUAR ({len(comments)} comentarios)\n{numbered}"
     )
-    response = _client.messages.create(
-        model=_MODEL_STANDARD,
+    response = _client().responses.create(
+        model=_MODEL_AUDITOR,
         # Una respuesta completa para tandas grandes necesita más que 6k tokens;
         # ese límite cortaba el JSON y hacía fallar toda la generación de Facu.
-        max_tokens=10000,
-        messages=[{"role": "user", "content": prompt}],
-        # La auditoría es mecánica y devuelve puntajes; no necesita el esfuerzo
-        # alto de la generación, que es donde más aporta a la calidad editorial.
-        extra_body=_extra_body(False, user_id, account_id, _MODEL_STANDARD,
-                               thinking_disabled=True),
+        max_output_tokens=10000,
+        reasoning={"effort": "low"},
+        input=[{"role": "user", "content": _openai_content(prompt)}],
     )
-    _registrar_uso("auditoria", _MODEL_STANDARD, getattr(response, "usage", None),
+    _registrar_uso("auditoria", _MODEL_AUDITOR, _usage_openai(response.usage),
                    client_id=client_id, shortcode=shortcode,
                    account_id=account_id, user_id=user_id)
-    raw = "".join(b.text for b in response.content if b.type == "text").strip()
+    if _es_rechazo_openai(response):
+        raise ValueError("El auditor rechazó evaluar esta tanda.")
+    raw = (response.output_text or "").strip()
     try:
         result = json.loads(raw)
     except json.JSONDecodeError:
@@ -1243,36 +1290,17 @@ def _effort_para(user_id=None, account_id=None) -> str:
     return _EFFORT
 
 
-def _extra_body(modo_keyword: bool, user_id=None, account_id=None, model=None,
-                effort_override=None, thinking_disabled=False) -> dict:
-    """Los kwargs de thinking/effort que el SDK pineado (anthropic 0.54.0) no
-    expone. En modo keyword no hay nada que planear (es la misma palabra N veces):
-    pensar solo suma latencia y tokens.
-
-    OJO — apagar el thinking es mandar `disabled` EXPLÍCITO, no omitir el campo.
-    En claude-sonnet-5 (y en opus-5) el adaptive es el DEFAULT: si no se manda
-    nada, el modelo piensa igual y se paga igual. Omitirlo solo apagaba el
-    thinking en la generación de opus-4-8 y anteriores. Por eso el modo keyword
-    venía pensando —y pagando— para escribir la misma palabra 15 veces.
-
-    Cuando se apaga no se manda `effort`: en opus-5 la combinación de thinking
-    apagado con effort xhigh/max devuelve 400, y sin el campo queda en el default
-    (high), que es válido en todos los modelos.
-    """
-    # Fable 5.2 requiere thinking adaptativo y no admite apagarlo. Para Facu
-    # prevalece el máximo de procesamiento solicitado aunque exista un override
-    # global de CROW_THINKING.
-    if modo_keyword or thinking_disabled:
-        return {"thinking": {"type": "disabled"}}
-    if (model or "").startswith("claude-fable-5-2"):
-        return {"thinking": {"type": "adaptive"},
-                "output_config": {"effort": effort_override or
-                                  _effort_para(user_id, account_id)}}
-    if _THINKING in ("off", "0", "no", "disabled", ""):
-        return {"thinking": {"type": "disabled"}}
-    return {"thinking": {"type": "adaptive"},
-            "output_config": {"effort": effort_override or
-                              _effort_para(user_id, account_id)}}
+def _razonamiento(model, modo_keyword=False, user_id=None, account_id=None,
+                  effort_override=None, fast_mode=False):
+    """Nivel de razonamiento de Responses API; keywords y agente priorizan rapidez."""
+    if modo_keyword or fast_mode or _THINKING in ("off", "0", "no", "disabled", ""):
+        effort = "none"
+    else:
+        effort = effort_override or _effort_para(user_id, account_id)
+    # Sol no acepta `none`; low mantiene llamadas económicas y válidas.
+    if effort == "none" and (model or "").startswith("gpt-6.2-sol"):
+        effort = "low"
+    return {"effort": effort}
 
 
 def _bloques(prompt: "_Prompt", image_b64: str, image_media_type: str) -> list | str:
@@ -1335,7 +1363,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
     evitar: comentarios de tandas anteriores que el modelo no debe repetir ni
     parafrasear (usado por "Cargar más").
     image_b64/image_media_type: imagen del post (visión multimodal). Si viene, se
-    manda como bloque de imagen a Claude junto con el prompt.
+    manda junto con el prompt como input_image de OpenAI.
     client_quality: 'pro' | 'standard' — decide con qué modelo se genera.
     keyword: modo keyword — la tanda es N veces esa palabra variando la
     escritura, sin contexto del post (ver KEYWORD_CLIENT_ID)."""
@@ -1348,8 +1376,10 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
     # Escribir la misma palabra 40 veces no mejora con el modelo caro.
     modelo = (_MODEL_STANDARD if modo_keyword or fast_mode
               else _modelo(client_quality, account_id))
-    esfuerzo = effort_override or _effort_para(user_id, account_id)
-    etiqueta_esfuerzo = "thinking=off" if fast_mode else f"effort={esfuerzo}"
+    razonamiento = _razonamiento(modelo, modo_keyword, user_id, account_id,
+                                 effort_override=effort_override,
+                                 fast_mode=fast_mode)
+    etiqueta_esfuerzo = f"reasoning={razonamiento['effort']}"
     print(f"[ai] calidad={client_quality or 'standard'} modelo={modelo}"
           + (f" {etiqueta_esfuerzo}" if not modo_keyword else "")
           + f" user={user_id} account={account_id}"
@@ -1371,9 +1401,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
                   else max(_MIN_COMENTARIOS, int(cantidad_pedida * _TOLERANCIA_TANDA)))
 
     content = _bloques(prompt, image_b64 if has_image else "", image_media_type)
-    extra = _extra_body(modo_keyword, user_id, account_id, modelo,
-                        effort_override=effort_override,
-                        thinking_disabled=fast_mode)
+    extra_intento = {"reasoning": razonamiento}
 
     # Comentarios que ya se le entregaron al consumidor y NO se van a descartar.
     # Si la tanda queda corta, la vuelta siguiente los pasa como "a evitar" y pide
@@ -1420,7 +1448,6 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
     # Se puede degradar en caliente (ver el corte por max_tokens más abajo): si
     # una vuelta se fue entera en thinking, la siguiente piensa menos en vez de
     # repetir el mismo fracaso otras tres veces.
-    extra_intento = extra
     for intento in range(1, _MAX_INTENTOS + 1):
         if intento > 1:
             print(f"[ai] {prev_motivo}, reintento {intento}/{_MAX_INTENTOS}"
@@ -1488,21 +1515,17 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
         # repetida a media tanda buena y la regeneración saldría vacía.
         vistos = set(semilla) | {_clave(c) for c in acumulados}
         try:
-            with _client.messages.stream(
+            stream = _client().responses.create(
                 model=modelo,
-                # El "pensar" también consume de este cupo — ver _MAX_TOKENS.
-                max_tokens=_MAX_TOKENS,
-                messages=[{"role": "user", "content": content}],
-                # thinking/effort: el modelo planea la distribución de largos y
-                # voces ANTES de escribir, para bajar el "bot-feel". Es el ítem
-                # más caro de la llamada (~40% del costo del post), así que sale
-                # de CROW_THINKING / CROW_EFFORT y se puede apagar o bajar sin
-                # redeploy — ver _extra_body.
-                # Va por extra_body porque el SDK pineado (anthropic 0.54.0) no
-                # expone estos kwargs; extra_body los inyecta en el body.
-                extra_body=extra_intento,
-            ) as stream:
-                for text in stream.text_stream:
+                max_output_tokens=_MAX_TOKENS,
+                input=[{"role": "user", "content": _openai_content(content)}],
+                reasoning=extra_intento["reasoning"],
+                stream=True,
+            )
+            final = None
+            for event in stream:
+                if event.type == "response.output_text.delta":
+                    text = event.delta
                     buffer += text
                     yield ("chunk", text)
                     lines = buffer.split("\n")
@@ -1530,24 +1553,24 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
                                     f"sin encabezado tras {_MAX_ANTES_HEADER} líneas")
                                 continue
                         yield from _aceptar(line)
-                # Los tokens se leen del mensaje final, ya adentro del `with`.
-                # Acá es donde se ve cuánto pesa el thinking: entra en output_tokens.
-                #
-                # try propio a propósito: este bloque está dentro del try que
-                # dispara los reintentos, y un error al MEDIR no puede provocar
-                # que se regenere la tanda entera (sería el colmo: gastar el doble
-                # por culpa del contador de gastos).
-                try:
-                    final = stream.get_final_message()
+                elif event.type in ("response.completed", "response.incomplete"):
+                    final = event.response
+            # El conteo de tokens nunca debe disparar otra tanda por sí mismo.
+            try:
+                if final is not None:
                     _registrar_uso("keyword" if modo_keyword else "generacion",
-                                   modelo, final.usage,
+                                   modelo, _usage_openai(final.usage),
                                    intento=intento, client_id=client_id,
                                    shortcode=shortcode,
                                    account_id=account_id, user_id=user_id)
-                    stop = getattr(final, "stop_reason", None)
-                except Exception as e:
-                    print(f"[tokens] no se pudo medir la generación: {e}", flush=True)
+                    stop = ("refusal" if _es_rechazo_openai(final) else
+                            "max_tokens" if getattr(final, "status", "") == "incomplete" else
+                            "end_turn")
+                else:
                     stop = None
+            except Exception as e:
+                print(f"[tokens] no se pudo medir la generación: {e}", flush=True)
+                stop = None
                 # Rechazo por políticas: no se reintenta. Sin esto se leía como
                 # "generación cortada" y se quemaban los 3 intentos con 9s de
                 # backoff, para terminar mostrándole al vendedor un motivo falso.
@@ -1561,18 +1584,12 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
                 # vuelta siguiente piensa menos. Sin esto se queman los 4
                 # intentos con ~2 minutos cada uno para no entregar nada.
                 if (stop == "max_tokens" and count == 0 and not acumulados
-                        and extra_intento.get("thinking", {}).get("type") == "adaptive"):
-                    if extra_intento.get("output_config", {}).get("effort") != "low":
+                        and extra_intento.get("reasoning", {}).get("effort") not in ("none", "low")):
+                    if extra_intento.get("reasoning", {}).get("effort") != "low":
                         print("[ai] el thinking se comió el cupo de salida "
                               f"({_MAX_TOKENS} tokens, 0 líneas): bajo el effort "
                               "a low para el reintento", flush=True)
-                        extra_intento = {**extra_intento,
-                                         "output_config": {"effort": "low"}}
-                    elif not modelo.startswith("claude-fable-5-2"):
-                        print("[ai] cupo de salida agotado en thinking incluso "
-                              "con effort low: apago el thinking para el "
-                              "reintento", flush=True)
-                        extra_intento = {"thinking": {"type": "disabled"}}
+                        extra_intento = {"reasoning": {"effort": "low"}}
         except _Rechazo:
             raise
         except Exception as e:
@@ -1693,23 +1710,17 @@ def describir_imagen(image_b64: str, image_media_type: str = "", caption: str = 
     ultimo_error = None
     for intento in (1, 2):
         try:
-            resp = _client.messages.create(
+            resp = _client().responses.create(
                 model=_MODEL_VISION,
                 # Una línea por foto: con carruseles largos 500 tokens cortaban
                 # la descripción a la mitad. OJO: el thinking (abajo) también
                 # consumía de este cupo, así que parte de esos cortes eran el
                 # modelo razonando, no la descripción siendo larga.
-                max_tokens=500 + 150 * max(0, n_imagenes - 1),
-                messages=[{"role": "user", "content": content}],
-                # Thinking APAGADO explícito. Describir en 5 oraciones lo que se
-                # ve en una foto no necesita planificación, y en claude-sonnet-5
-                # omitir el campo NO lo apaga: el adaptive es el default. Sin
-                # esto se pagaba razonamiento a precio de salida en cada post
-                # —con effort `high`, que es el default cuando no se manda— para
-                # una tarea trivial.
-                extra_body={"thinking": {"type": "disabled"}},
+                max_output_tokens=500 + 150 * max(0, n_imagenes - 1),
+                input=[{"role": "user", "content": _openai_content(content)}],
+                reasoning={"effort": "none"},
             )
-            _registrar_uso("descripcion", _MODEL_VISION, resp.usage,
+            _registrar_uso("descripcion", _MODEL_VISION, _usage_openai(resp.usage),
                            intento=intento, shortcode=shortcode,
                            client_id=client_id,
                            account_id=account_id, user_id=user_id)
@@ -1717,9 +1728,9 @@ def describir_imagen(image_b64: str, image_media_type: str = "", caption: str = 
             # se reintenta (el mismo pedido va a volver a ser rechazado): se
             # corta y el llamador le explica al vendedor por qué no hay
             # descripción, en vez de dejarlo en silencio.
-            if getattr(resp, "stop_reason", None) == "refusal":
+            if _es_rechazo_openai(resp):
                 raise _Rechazo("la IA rechazó describir esta imagen")
-            return "".join(b.text for b in resp.content if b.type == "text").strip()
+            return (resp.output_text or "").strip()
         except _Rechazo:
             raise
         except Exception as e:

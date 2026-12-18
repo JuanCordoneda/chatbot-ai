@@ -5,7 +5,7 @@ import time
 import uuid
 import threading
 import random
-import anthropic
+from openai import OpenAI
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from google.oauth2 import service_account
@@ -15,7 +15,16 @@ sys.path.insert(0, os.path.dirname(__file__))
 from modules.engagement_flow import es_link_instagram, extraer_link, procesar_post
 
 app = Flask(__name__)
-claude = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+
+
+def _openai_client():
+    key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+    if not key:
+        raise RuntimeError("Falta OPENAI_API_KEY en el servicio openai")
+    return OpenAI(api_key=key, max_retries=2)
+
+
+_MODEL_WHATSAPP = os.environ.get("CROW_MODEL_WHATSAPP", "gpt-6.1-terra")
 
 CALENDAR_ID = os.environ.get("CALENDAR_ID", "primary")
 CREDENTIALS_PATH = os.path.join(os.path.dirname(__file__), "admin-key.json")
@@ -423,29 +432,34 @@ def get_response_gpt():
     messages.append({"role": "user", "content": user_prompt})
 
     while True:
-        response = claude.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=1024,
-            system=build_system_prompt(is_first),
-            tools=TOOLS,
-            messages=messages,
+        response = _openai_client().responses.create(
+            model=_MODEL_WHATSAPP,
+            max_output_tokens=1024,
+            reasoning={"effort": "none"},
+            instructions=build_system_prompt(is_first),
+            tools=[{"type": "function", "name": tool["name"],
+                    "description": tool["description"],
+                    "parameters": tool["input_schema"], "strict": False}
+                   for tool in TOOLS],
+            input=messages,
+            parallel_tool_calls=False,
         )
 
-        if response.stop_reason == "end_turn":
-            text = next((b.text for b in response.content if b.type == "text"), "")
+        calls = [item for item in response.output
+                 if getattr(item, "type", "") == "function_call"]
+        if not calls:
+            text = response.output_text or ""
             messages.append({"role": "assistant", "content": text})
             _save_session(phone, messages)
             return text
-
-        if response.stop_reason == "tool_use":
-            messages.append({"role": "assistant", "content": response.content})
-            tool_results = [
-                {"type": "tool_result", "tool_use_id": b.id, "content": run_tool(b.name, b.input)}
-                for b in response.content if b.type == "tool_use"
-            ]
-            messages.append({"role": "user", "content": tool_results})
-        else:
-            break
+        messages.extend(item.model_dump(exclude_none=True) for item in response.output)
+        for call in calls:
+            try:
+                arguments = json.loads(call.arguments or "{}")
+            except json.JSONDecodeError:
+                arguments = {}
+            messages.append({"type": "function_call_output", "call_id": call.call_id,
+                             "output": run_tool(call.name, arguments)})
 
     _save_session(phone, messages)
     return "Hubo un problema, intentá de nuevo."

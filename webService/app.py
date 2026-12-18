@@ -3781,17 +3781,17 @@ Reglas:
 """
 
 
-def _anthropic_client():
-    """Cliente de Anthropic para el asistente. None si falta la API key."""
-    key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+def _openai_client():
+    """Cliente de OpenAI para el asistente. None si falta la API key."""
+    key = (os.environ.get("OPENAI_API_KEY") or "").strip()
     if not key:
         return None
     try:
-        import anthropic
+        from openai import OpenAI
     except ImportError:
-        print("[prompt-ai] falta el paquete 'anthropic' en webService", flush=True)
+        print("[prompt-ai] falta el paquete 'openai' en webService", flush=True)
         return None
-    return anthropic.Anthropic(api_key=key, max_retries=3)
+    return OpenAI(api_key=key, max_retries=2)
 
 
 # ── Sesiones de Instagram del scraper ─────────────────────────────────────────
@@ -3955,10 +3955,10 @@ def prompt_ai():
     if len(instruccion) > 4000:
         return jsonify({"error": "El pedido es demasiado largo"}), 400
 
-    client = _anthropic_client()
+    client = _openai_client()
     if client is None:
         return jsonify({"error": "El asistente no está configurado "
-                                 "(falta ANTHROPIC_API_KEY en el web-service)"}), 503
+                                 "(falta OPENAI_API_KEY en el web-service)"}), 503
 
     # Editando el genérico no hay capa de arriba; editando un cliente, sí: se le
     # pasa el genérico como contexto para que NO lo repita.
@@ -4006,26 +4006,26 @@ def prompt_ai():
             "sin nada alrededor."
         )
     try:
-        resp = client.messages.create(
-            model="claude-opus-5",
-            max_tokens=16000,
-            system=sistema,
-            messages=[{"role": "user", "content": user_msg}],
-            # Igual que en ai_generator: el SDK pineado (anthropic 0.54.0) no
-            # expone estos kwargs, así que van por extra_body.
-            extra_body={"output_config": {"effort": "high"}},
+        resp = client.responses.create(
+            model=os.environ.get("CROW_MODEL_PROMPT_ASSISTANT", "gpt-6.2-sol"),
+            max_output_tokens=16000,
+            reasoning={"effort": "high"},
+            instructions=sistema,
+            input=user_msg,
         )
     except Exception as e:
-        print(f"[prompt-ai] error llamando a Claude: {e!r}", flush=True)
+        print(f"[prompt-ai] error llamando a OpenAI: {e!r}", flush=True)
         return jsonify({"error": "No pude generar la propuesta. Probá de nuevo."}), 502
 
     # Opus 5 puede rechazar por políticas: devuelve 200 con stop_reason refusal
     # y content vacío. Sin este chequeo, el front pisaría el prompt con "".
-    if getattr(resp, "stop_reason", None) == "refusal":
+    if any(getattr(c, "type", "") == "refusal"
+           for item in getattr(resp, "output", [])
+           for c in (getattr(item, "content", []) or [])):
         return jsonify({"error": "El asistente no puede procesar ese pedido. "
                                  "Reformulalo o editá el prompt a mano."}), 422
 
-    texto = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
+    texto = (resp.output_text or "").strip()
     if not texto:
         return jsonify({"error": "El asistente devolvió una respuesta vacía. Probá de nuevo."}), 502
     # Por si igual devuelve el prompt envuelto en un code fence.
@@ -4132,13 +4132,8 @@ def tokens():
     # Lo que Anthropic facturó de verdad, para contrastar con nuestro estimado.
     # Nunca puede tumbar el endpoint: el gasto por vendedor ya está calculado y
     # es lo que el admin vino a ver.
-    try:
-        import anthropic_costs
-        datos["facturado"] = anthropic_costs.facturado(datos["desde"],
-                                                       _rango_exclusivo(datos["hasta"]))
-    except Exception as e:
-        print(f"[tokens] no pude traer el facturado: {e!r}", flush=True)
-        datos["facturado"] = {"disponible": False, "motivo": "no se pudo consultar"}
+    datos["facturado"] = {"disponible": False,
+                          "motivo": "la facturación real de OpenAI aún no está conectada"}
     return jsonify(datos)
 
 
