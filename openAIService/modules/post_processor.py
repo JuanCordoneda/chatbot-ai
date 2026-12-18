@@ -115,10 +115,12 @@ def _motivo_desc_error(err: str) -> str:
                 "comentarios se hacen con el texto del post.")
     if "overloaded" in e or "529" in e:
         return "No se pudo describir la imagen: la IA está saturada. Reintentá en unos segundos."
+    # Un 429 puede ser falta de saldo (insufficient_quota), no rate limit.
+    if ("credit balance" in e or "billing" in e or "insufficient" in e
+            or "insufficient_quota" in e or "credit_balance_exhausted" in e):
+        return "No se pudo describir la imagen: el servicio de IA se quedó sin crédito. Avisá al administrador."
     if "rate_limit" in e or "429" in e:
         return "No se pudo describir la imagen: demasiadas consultas seguidas. Reintentá en un momento."
-    if "credit balance" in e or "billing" in e or "insufficient" in e:
-        return "No se pudo describir la imagen: el servicio de IA se quedó sin crédito. Avisá al administrador."
     if "timeout" in e or "timed out" in e:
         return "No se pudo describir la imagen: la IA tardó demasiado. Reintentá."
     return "No se pudo describir la imagen (error de la IA). Reintentá en un momento."

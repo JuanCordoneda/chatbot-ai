@@ -66,14 +66,17 @@ def _clasificar_error_ia(err: str) -> dict:
         return {"motivo": "saturada", "reintentable": True,
                 "mensaje": "La IA está saturada en este momento. "
                            "Esperá unos segundos y reintentá."}
+    # OpenAI devuelve 429 tanto para límites temporales como para falta de
+    # saldo. Detectar primero cuota para no sugerir reintentos inútiles.
+    if ("credit balance" in e or "billing" in e or "insufficient" in e
+            or "insufficient_quota" in e or "credit_balance_exhausted" in e):
+        return {"motivo": "sin_credito", "reintentable": False,
+                "mensaje": "El servicio de IA se quedó sin crédito. "
+                           "Avisá al administrador para recargarlo."}
     if "rate_limit" in e or "429" in e:
         return {"motivo": "rate_limit", "reintentable": True,
                 "mensaje": "Demasiadas generaciones seguidas. "
                            "Esperá un momento y reintentá."}
-    if "credit balance" in e or "billing" in e or "insufficient" in e:
-        return {"motivo": "sin_credito", "reintentable": False,
-                "mensaje": "El servicio de IA se quedó sin crédito. "
-                           "Avisá al administrador para recargarlo."}
     if "timeout" in e or "timed out" in e:
         return {"motivo": "timeout", "reintentable": True,
                 "mensaje": "La IA tardó demasiado en responder. Reintentá."}
