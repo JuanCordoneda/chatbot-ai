@@ -1130,8 +1130,11 @@ def procesar_post_web():
                 max_auditorias = 1  # una auditoría; evita rondas lentas de reemplazo
                 # Generar candidatos extra en la primera llamada permite elegir
                 # solo los mejor puntuados sin encadenar varias generaciones.
-                buffer_calidad = min(40, max(10, int(cantidad_objetivo * 0.5 + 0.5)))
+                buffer_calidad = min(70, max(15, cantidad_objetivo))
                 cantidad_candidatos = cantidad_objetivo + buffer_calidad
+                job["progreso"].append(
+                    f"Generando {cantidad_candidatos} candidatos para seleccionar "
+                    f"los {cantidad_objetivo} mejor puntuados.")
                 for revision in range(max_auditorias):
                     candidatos, cancelado = _generar_y_guardar_comentarios(
                         evitar_revision, feedback, retener=True,

@@ -247,7 +247,7 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         model=_MODEL_AUDITOR,
         # Una respuesta completa para tandas grandes necesita más que 6k tokens;
         # ese límite cortaba el JSON y hacía fallar toda la generación de Facu.
-        max_output_tokens=10000,
+        max_output_tokens=max(10000, min(16000, len(comments) * 60)),
         reasoning={"effort": "low"},
         input=[{"role": "user", "content": _openai_content(prompt)}],
     )
