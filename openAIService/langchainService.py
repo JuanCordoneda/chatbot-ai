@@ -1076,9 +1076,9 @@ def procesar_post_web():
                     cantidad=(cantidad_objetivo if cantidad is None else cantidad),
                     account_id=account_id, user_id=user_id,
                     quality_feedback=feedback,
-                    # El agente arma tandas grandes en segundo plano. Usa el
-                    # modelo estándar sin thinking para terminarlas rápido; el
-                    # panel manual de Facu conserva Fable 5.2 con thinking low.
+                    effort_override=("low" if auditar_facu and not automatic_agent else None),
+                    # El agente arma tandas grandes en segundo plano y usa el
+                    # modelo estándar sin thinking para terminarlas rápido.
                     fast_mode=automatic_agent,
                 ):
                     if job["cancelado"]:
@@ -1112,13 +1112,23 @@ def procesar_post_web():
 
             if auditar_facu:
                 evitar_revision = list(evitar or [])
-                feedback = ""
+                feedback = (
+                    "Objetivo editorial de esta primera tanda: cada comentario debe "
+                    "alcanzar al menos 8/10. Antes de entregarlo, comprobá que sea "
+                    "específico al post, natural en inglés de USA, distinto de los "
+                    "demás y factual. Priorizá esto por encima de reglas de estilo "
+                    "que pidan reacciones vacías: nada de elogios genéricos, relleno, "
+                    "una sola palabra, emojis solos, comentarios sobre seguir la cuenta "
+                    "ni experiencias personales inventadas. Si uno no llega a 8, "
+                    "reescribilo antes de continuar. Conservá variedad sin sacrificar "
+                    "relevancia."
+                )
                 aprobados = []
                 bajo_umbral = []
                 ultima_nota = None
                 ultima_auditoria = None
                 auditorias_realizadas = 0
-                max_auditorias = 5  # inicial + hasta cuatro rondas de reemplazos
+                max_auditorias = 1  # una auditoría; evita rondas lentas de reemplazo
                 for revision in range(max_auditorias):
                     faltan = max(1, cantidad_objetivo - len(aprobados))
                     candidatos, cancelado = _generar_y_guardar_comentarios(
@@ -1153,13 +1163,14 @@ def procesar_post_web():
                     evitar_revision.extend(candidatos)
                     if len(aprobados) >= cantidad_objetivo:
                         break
-                    job["progreso"].append(
-                        f"Pasaron {len(aprobados)} comentarios con 8/10 o más; "
-                        f"se buscarán {cantidad_objetivo - len(aprobados)} reemplazos.")
-                    feedback = (auditoria["feedback"] + "\n" if auditoria["feedback"] else "") + (
-                        f"Generá {cantidad_objetivo - len(aprobados)} reemplazos. "
-                        "Se incluyen comentarios individuales con nota 8/10 o más; "
-                        "no repitas los comentarios ya evaluados.")
+                    if revision + 1 < max_auditorias:
+                        job["progreso"].append(
+                            f"Pasaron {len(aprobados)} comentarios con 8/10 o más; "
+                            f"se buscarán {cantidad_objetivo - len(aprobados)} reemplazos.")
+                        feedback = (auditoria["feedback"] + "\n" if auditoria["feedback"] else "") + (
+                            f"Generá {cantidad_objetivo - len(aprobados)} reemplazos. "
+                            "Se incluyen comentarios individuales con nota 8/10 o más; "
+                            "no repitas los comentarios ya evaluados.")
                 if job["cancelado"]:
                     job["comentarios"] = []
                 else:

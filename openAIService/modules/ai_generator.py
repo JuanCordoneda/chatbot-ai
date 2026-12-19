@@ -1024,10 +1024,9 @@ def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_
 
     if quality_feedback:
         prompt += (
-            "\n\nCORRECCIONES DE LA AUDITORÍA EDITORIAL INDEPENDIENTE. "
-            "La tanda anterior fue rechazada. Aplicá estos cambios concretos, "
-            "manteniendo las instrucciones originales y sin repetir la tanda "
-            "rechazada:\n" + quality_feedback.strip()
+            "\n\nOBJETIVO DE CALIDAD / OBSERVACIONES DE LA AUDITORÍA EDITORIAL. "
+            "Aplicá estos criterios concretos, manteniendo las instrucciones "
+            "originales y sin repetir comentarios ya generados:\n" + quality_feedback.strip()
         )
 
     # Formato de salida: SIEMPRE lo pone el sistema según el género del cliente.
