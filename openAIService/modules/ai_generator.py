@@ -219,6 +219,9 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "de relleno y repetición; autenticidad, sin presentar experiencias "
         "personales o testimonios inventados como hechos. No penalices por faltar "
         "humor o hype cuando el contenido sea serio.\n"
+        "Conservá cada comentario individual con nota de 8/10 o más y sin "
+        "violación crítica. Una nota global baja de la tanda no invalida por sí "
+        "sola los comentarios individuales que sí pasan.\n"
         "Calculá cada puntuación de criterio de forma independiente. Para precisión "
         "o autenticidad, algo que no pueda verificarse con el material disponible "
         "no es automáticamente falso; señalalo como no verificable. Marcá como "
@@ -228,7 +231,7 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "naturalidad, precisión, autenticidad y cumplimiento. En `comment_scores`, "
         "devolvé exactamente una entrada por comentario, en el mismo orden. "
         "`score` es una nota global individual. Incluí `issue` solo si la nota es "
-        "inferior a 9 o existe una violación; omitilo para los comentarios que "
+        "inferior a 8 o existe una violación; omitilo para los comentarios que "
         "no tengan observaciones.\n\n"
         "Respondé solo JSON válido con esta forma:\n"
         '{"criterion_scores":{"relevance":0,"naturalness":0,'
@@ -283,12 +286,14 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         f'Comentario #{x["index"]}: {x.get("issue") or "violación crítica"}'
         for x in per_comment if x.get("critical")
     )
-    bajos = [x for x in per_comment if x["score"] < 9]
-    aprobada = overall_raw >= 9 and not bajos and not critical
+    bajos = [x for x in per_comment if x["score"] < 8]
+    # Los criterios de tanda son diagnósticos; la inclusión la decide cada
+    # comentario. Así un comentario de 8+ no cae por el promedio de la tanda.
+    aprobada = not bajos and not critical
     feedback = []
-    low_criteria = [f"{k}={scores[k]:.1f}" for k in _AUDITOR_PESOS if scores[k] < 9]
+    low_criteria = [f"{k}={scores[k]:.1f}" for k in _AUDITOR_PESOS if scores[k] < 8]
     if low_criteria:
-        feedback.append("Criterios bajo 9: " + ", ".join(low_criteria))
+        feedback.append("Criterios bajo 8 (diagnóstico): " + ", ".join(low_criteria))
     if bajos:
         feedback.append("Reemplazá/corregí comentarios: " + "; ".join(
             f'#{x["index"]} ({x["score"]:.1f}): {x.get("issue") or "no alcanza el estándar"}'

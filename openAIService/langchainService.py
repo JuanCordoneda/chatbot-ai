@@ -1054,7 +1054,8 @@ def procesar_post_web():
             cantidad_objetivo = (0 if evitar else
                                  _cantidad_a_pedir(_objetivos_del_post(ranges)))
 
-            def _generar_y_guardar_comentarios(evitar_actual, feedback="", retener=False):
+            def _generar_y_guardar_comentarios(evitar_actual, feedback="", retener=False,
+                                               cantidad=None):
                 """Consume una tanda. La de Facu se retiene hasta aprobar la auditoría."""
                 salida = []
                 for tipo, data in generar_comentarios_stream(
@@ -1068,7 +1069,7 @@ def procesar_post_web():
                     n_imagenes=post_data.n_imagenes,
                     keyword=keyword,
                     shortcode=post_data.shortcode,
-                    cantidad=cantidad_objetivo,
+                    cantidad=(cantidad_objetivo if cantidad is None else cantidad),
                     account_id=account_id, user_id=user_id,
                     quality_feedback=feedback,
                     # El agente arma tandas grandes en segundo plano. Usa el
@@ -1108,12 +1109,16 @@ def procesar_post_web():
             if auditar_facu:
                 evitar_revision = list(evitar or [])
                 feedback = ""
-                aprobada = False
+                aprobados = []
                 ultima_nota = None
-                for revision in range(2):  # generación inicial + una revisión
+                ultima_auditoria = None
+                for revision in range(2):  # tanda inicial + reemplazo de los que no pasan
+                    faltan = max(1, cantidad_objetivo - len(aprobados))
                     candidatos, cancelado = _generar_y_guardar_comentarios(
-                        evitar_revision, feedback, retener=True)
+                        evitar_revision, feedback, retener=True, cantidad=faltan)
                     if cancelado:
+                        break
+                    if not candidatos:
                         break
                     job["current_chunk"] = ""
                     job["progreso"].append(
@@ -1125,41 +1130,49 @@ def procesar_post_web():
                         account_id=account_id, user_id=user_id,
                         client_id=prompt_client_id, shortcode=post_data.shortcode)
                     ultima_nota = auditoria["score"]
-                    job["meta"]["auditoria_comentarios"] = {
-                        "score": auditoria["score"],
-                        "aprobada": auditoria["approved"],
-                        "criterios": auditoria["criterion_scores"],
-                        "puntajes_individuales": [
-                            {"indice": x["index"], "score": x["score"],
-                             "critico": bool(x.get("critical")),
-                             "observacion": x.get("issue", "")}
-                            for x in auditoria["comment_scores"]
-                        ],
-                        "comentarios_menor_a_9": sum(
-                            x["score"] < 9 for x in auditoria["comment_scores"]),
-                        "incumplimientos_criticos": len(auditoria["critical_violations"]),
-                    }
-                    if auditoria["approved"]:
-                        job["comentarios"] = candidatos
-                        job["progreso"].append(
-                            f"✅ Auditoría aprobada: {ultima_nota:.1f}/10; "
-                            "todos los comentarios quedaron en 9/10 o más y no hay incumplimientos críticos.")
-                        aprobada = True
+                    ultima_auditoria = auditoria
+                    items = {int(x["index"]): x for x in auditoria["comment_scores"]}
+                    hay_criticos = bool(auditoria["critical_violations"])
+                    for indice, comentario in enumerate(candidatos, 1):
+                        item = items.get(indice, {})
+                        if item.get("score", 0) >= 8 and not item.get("critical") and not hay_criticos:
+                            aprobados.append({"texto": comentario, "score": item["score"],
+                                              "issue": item.get("issue", "")})
+                    evitar_revision.extend(candidatos)
+                    if len(aprobados) >= cantidad_objetivo:
                         break
                     job["progreso"].append(
-                        f"Auditoría: {ultima_nota:.1f}/10; se revisará la tanda "
-                        "porque no alcanzó el estándar de Facu.")
+                        f"Pasaron {len(aprobados)} comentarios con 8/10 o más; "
+                        f"se buscarán {cantidad_objetivo - len(aprobados)} reemplazos.")
                     if revision == 0:
-                        feedback = auditoria["feedback"] or (
-                            "Aumentá la relevancia, variedad, precisión y naturalidad "
-                            "hasta que cada comentario y la tanda superen 9/10.")
-                        evitar_revision.extend(candidatos)
+                        feedback = (auditoria["feedback"] + "\n" if auditoria["feedback"] else "") + (
+                            f"Generá {cantidad_objetivo - len(aprobados)} reemplazos. "
+                            "Se incluyen comentarios individuales con nota 8/10 o más; "
+                            "no repitas los comentarios ya evaluados.")
                 if job["cancelado"]:
                     job["comentarios"] = []
-                elif not aprobada:
-                    motivo = (f"La tanda no superó la auditoría de Facu "
-                              f"(última nota: {ultima_nota if ultima_nota is not None else 'sin nota'}/10). "
-                              "No se entregó; volvé a generar para intentar otra tanda.")
+                elif aprobados:
+                    job["comentarios"] = [x["texto"] for x in aprobados[:cantidad_objetivo]]
+                    nota_final = sum(x["score"] for x in aprobados[:cantidad_objetivo]) / len(job["comentarios"])
+                    job["meta"]["auditoria_comentarios"] = {
+                        "score": round(nota_final, 1),
+                        "aprobada": True,
+                        "criterios": (ultima_auditoria or {}).get("criterion_scores", {}),
+                        "puntajes_individuales": [
+                            {"indice": i, "score": x["score"], "critico": False,
+                             "observacion": x.get("issue", "")}
+                            for i, x in enumerate(aprobados[:cantidad_objetivo], 1)
+                        ],
+                        "comentarios_menor_a_8": 0,
+                        "incumplimientos_criticos": 0,
+                    }
+                    job["progreso"].append(
+                        f"✅ Auditoría: {len(job['comentarios'])} comentarios aprobados "
+                        f"con 8/10 o más (promedio {nota_final:.1f}/10).")
+                else:
+                    motivo = (f"No hubo comentarios con 8/10 o más en la auditoría "
+                              f"(última nota de tanda: {ultima_nota if ultima_nota is not None else 'sin nota'}/10). "
+                              "Volvé a generar para intentar otra tanda.")
                     job["error"] = motivo
                     job["error_info"] = {"mensaje": motivo, "motivo": "quality_rejected",
                                          "reintentable": True}
