@@ -865,7 +865,7 @@ def procesar_post_web():
     def run():
         from modules.post_processor import scrape_post
         from modules.ai_generator import (
-            generar_comentarios_stream, GENERIC_CLIENT_ID,
+            generar_comentarios_stream, GENERIC_CLIENT_ID, _COMENTARIOS_DEFAULT,
             _auditar_tanda_facu, _es_cuenta_facu,
         )
         from modules.engagement_flow import (detectar_cliente, alias_owner,
@@ -1053,6 +1053,10 @@ def procesar_post_web():
             auditar_facu = _es_cuenta_facu(account_id) and not keyword
             cantidad_objetivo = (0 if evitar else
                                  _cantidad_a_pedir(_objetivos_del_post(ranges)))
+            if auditar_facu and cantidad_objetivo <= 0:
+                # Sin cantidades configuradas, el generador usa su default; la
+                # auditoría debe exigir y completar esa misma tanda (normalmente 70).
+                cantidad_objetivo = _COMENTARIOS_DEFAULT
 
             def _generar_y_guardar_comentarios(evitar_actual, feedback="", retener=False,
                                                cantidad=None):
