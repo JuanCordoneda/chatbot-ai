@@ -1400,10 +1400,13 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
     # Cuántos hacen falta para dar la tanda por terminada. En modo palabra clave
     # el modelo aporta las FORMAS de escribir la palabra y la cantidad la ponemos
     # nosotros repitiendo, así que no tiene sentido exigirle el total.
-    # En modo normal es lo que se pidió (menos la tolerancia): si no llega, se
-    # completa pidiendo solo los que faltan en vez de entregar una tanda corta.
+    # En modo normal es lo que se pidió (menos la tolerancia), pero nunca más
+    # que la propia cantidad pedida. Sin el min(), reemplazos de 7 o 12 se
+    # reintentaban cuatro veces aunque ya hubieran entregado todo lo solicitado.
     suficiente = (max(1, int(KEYWORD_CANTIDAD * 0.75)) if modo_keyword
-                  else max(_MIN_COMENTARIOS, int(cantidad_pedida * _TOLERANCIA_TANDA)))
+                  else min(cantidad_pedida,
+                           max(_MIN_COMENTARIOS,
+                               int(cantidad_pedida * _TOLERANCIA_TANDA))))
 
     content = _bloques(prompt, image_b64 if has_image else "", image_media_type)
     extra_intento = {"reasoning": razonamiento}
@@ -1627,10 +1630,11 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
             return
 
         # Quedó corta. Si lo que hay ya es aprovechable, se CONSERVA y la vuelta
-        # siguiente pide solo el resto; si es casi nada, seguramente la llamada
-        # falló de entrada y no vale la pena arrastrarlo: se descarta y se
-        # reintenta limpio (el "reset" de arriba avisa al consumidor).
-        if total >= _MIN_PARA_COMPLETAR:
+        # siguiente pide solo el resto. Para pedidos pequeños, cualquier salida
+        # parcial sirve para completar; para tandas grandes mantenemos el piso
+        # que evita arrastrar unos pocos renglones de una llamada fallida.
+        if (total >= _MIN_PARA_COMPLETAR
+                or (0 < total and cantidad_pedida <= _MIN_COMENTARIOS)):
             acumulados = acumulados + nuevos
             prev_motivo = (f"tanda corta ({total} de {cantidad_pedida}"
                            + (f", {descartados} repetidos descartados" if descartados else "")
