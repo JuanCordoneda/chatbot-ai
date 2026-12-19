@@ -1773,8 +1773,11 @@ function finalizarStream(meta) {
   document.getElementById("stream-status").textContent = "";
   const badgeListo = document.getElementById("status-listo");
   const auditoria = meta.auditoria_comentarios;
-  if (auditoria && auditoria.aprobada) {
-    badgeListo.textContent = `✓ Listo · Calidad ${Number(auditoria.score).toFixed(1)}/10`;
+  if (auditoria) {
+    const bajo8 = Number(auditoria.comentarios_menor_a_8 || 0);
+    badgeListo.textContent = bajo8
+      ? `✓ Tanda completa · ${bajo8} bajo 8/10`
+      : `✓ Listo · Calidad ${Number(auditoria.score).toFixed(1)}/10`;
     badgeListo.title = (auditoria.puntajes_individuales || [])
       .map(x => `Comentario ${x.indice}: ${Number(x.score).toFixed(1)}/10`)
       .join("\n");
