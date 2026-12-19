@@ -1076,7 +1076,6 @@ def procesar_post_web():
                     cantidad=(cantidad_objetivo if cantidad is None else cantidad),
                     account_id=account_id, user_id=user_id,
                     quality_feedback=feedback,
-                    effort_override=("low" if auditar_facu and not automatic_agent else None),
                     # El agente arma tandas grandes en segundo plano y usa el
                     # modelo estándar sin thinking para terminarlas rápido.
                     fast_mode=automatic_agent,
@@ -1129,10 +1128,14 @@ def procesar_post_web():
                 ultima_auditoria = None
                 auditorias_realizadas = 0
                 max_auditorias = 1  # una auditoría; evita rondas lentas de reemplazo
+                # Generar candidatos extra en la primera llamada permite elegir
+                # solo los mejor puntuados sin encadenar varias generaciones.
+                buffer_calidad = min(40, max(10, int(cantidad_objetivo * 0.5 + 0.5)))
+                cantidad_candidatos = cantidad_objetivo + buffer_calidad
                 for revision in range(max_auditorias):
-                    faltan = max(1, cantidad_objetivo - len(aprobados))
                     candidatos, cancelado = _generar_y_guardar_comentarios(
-                        evitar_revision, feedback, retener=True, cantidad=faltan)
+                        evitar_revision, feedback, retener=True,
+                        cantidad=cantidad_candidatos)
                     if cancelado:
                         break
                     if not candidatos:
@@ -1154,7 +1157,7 @@ def procesar_post_web():
                     for indice, comentario in enumerate(candidatos, 1):
                         item = items.get(indice, {})
                         registro = {"texto": comentario, "score": item.get("score", 0),
-                                    "issue": item.get("issue", "")}
+                                    "issue": item.get("issue", ""), "indice": indice}
                         if not item.get("critical") and not hay_criticos:
                             if registro["score"] >= 8:
                                 aprobados.append(registro)
@@ -1176,10 +1179,12 @@ def procesar_post_web():
                 else:
                     # Tras cuatro rondas de reemplazo, completa con candidatos
                     # no críticos de menor nota y avisa en el badge de calidad.
-                    seleccionados = list(aprobados[:cantidad_objetivo])
+                    aprobados_top = sorted(aprobados, key=lambda x: x["score"], reverse=True)[:cantidad_objetivo]
+                    seleccionados = sorted(aprobados_top, key=lambda x: x["indice"])
                     if len(seleccionados) < cantidad_objetivo:
                         extras = sorted(bajo_umbral, key=lambda x: x["score"], reverse=True)
-                        seleccionados.extend(extras[:cantidad_objetivo - len(seleccionados)])
+                        extras = extras[:cantidad_objetivo - len(seleccionados)]
+                        seleccionados.extend(sorted(extras, key=lambda x: x["indice"]))
                 if not job["cancelado"] and len(seleccionados) >= cantidad_objetivo:
                     seleccionados = seleccionados[:cantidad_objetivo]
                     job["comentarios"] = [x["texto"] for x in seleccionados]
