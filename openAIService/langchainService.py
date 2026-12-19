@@ -1112,7 +1112,8 @@ def procesar_post_web():
                 aprobados = []
                 ultima_nota = None
                 ultima_auditoria = None
-                for revision in range(2):  # tanda inicial + reemplazo de los que no pasan
+                max_auditorias = 5  # inicial + hasta cuatro rondas de reemplazos
+                for revision in range(max_auditorias):
                     faltan = max(1, cantidad_objetivo - len(aprobados))
                     candidatos, cancelado = _generar_y_guardar_comentarios(
                         evitar_revision, feedback, retener=True, cantidad=faltan)
@@ -1122,7 +1123,7 @@ def procesar_post_web():
                         break
                     job["current_chunk"] = ""
                     job["progreso"].append(
-                        f"Auditoría editorial de Facu ({revision + 1}/2)...")
+                        f"Auditoría editorial de Facu ({revision + 1}/{max_auditorias})...")
                     auditoria = _auditar_tanda_facu(
                         candidatos, caption=post_data.caption,
                         transcription=post_data.transcription,
@@ -1144,14 +1145,13 @@ def procesar_post_web():
                     job["progreso"].append(
                         f"Pasaron {len(aprobados)} comentarios con 8/10 o más; "
                         f"se buscarán {cantidad_objetivo - len(aprobados)} reemplazos.")
-                    if revision == 0:
-                        feedback = (auditoria["feedback"] + "\n" if auditoria["feedback"] else "") + (
-                            f"Generá {cantidad_objetivo - len(aprobados)} reemplazos. "
-                            "Se incluyen comentarios individuales con nota 8/10 o más; "
-                            "no repitas los comentarios ya evaluados.")
+                    feedback = (auditoria["feedback"] + "\n" if auditoria["feedback"] else "") + (
+                        f"Generá {cantidad_objetivo - len(aprobados)} reemplazos. "
+                        "Se incluyen comentarios individuales con nota 8/10 o más; "
+                        "no repitas los comentarios ya evaluados.")
                 if job["cancelado"]:
                     job["comentarios"] = []
-                elif aprobados:
+                elif len(aprobados) >= cantidad_objetivo:
                     job["comentarios"] = [x["texto"] for x in aprobados[:cantidad_objetivo]]
                     nota_final = sum(x["score"] for x in aprobados[:cantidad_objetivo]) / len(job["comentarios"])
                     job["meta"]["auditoria_comentarios"] = {
@@ -1170,9 +1170,11 @@ def procesar_post_web():
                         f"✅ Auditoría: {len(job['comentarios'])} comentarios aprobados "
                         f"con 8/10 o más (promedio {nota_final:.1f}/10).")
                 else:
-                    motivo = (f"No hubo comentarios con 8/10 o más en la auditoría "
+                    job["comentarios"] = []
+                    motivo = (f"No se pudo completar la tanda solicitada con comentarios de 8/10 o más "
+                              f"tras {max_auditorias} auditorías "
                               f"(última nota de tanda: {ultima_nota if ultima_nota is not None else 'sin nota'}/10). "
-                              "Volvé a generar para intentar otra tanda.")
+                              "No se entregó una tanda parcial; volvé a generar para reintentar.")
                     job["error"] = motivo
                     job["error_info"] = {"mensaje": motivo, "motivo": "quality_rejected",
                                          "reintentable": True}
