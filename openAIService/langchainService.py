@@ -1115,12 +1115,14 @@ def procesar_post_web():
                     "Objetivo editorial de esta primera tanda: cada comentario debe "
                     "alcanzar al menos 8/10. Antes de entregarlo, comprobá que sea "
                     "específico al post, natural en inglés de USA, distinto de los "
-                    "demás y factual. Priorizá esto por encima de reglas de estilo "
-                    "que pidan reacciones vacías: nada de elogios genéricos, relleno, "
-                    "una sola palabra, emojis solos, comentarios sobre seguir la cuenta "
-                    "ni experiencias personales inventadas. Si uno no llega a 8, "
-                    "reescribilo antes de continuar. Conservá variedad sin sacrificar "
-                    "relevancia."
+                    "demás y factual. Conservá una mezcla marcada de longitudes: "
+                    "aprox. 20% de 1-3 palabras, 30% de 4-7, 30% de 8-12 y 20% "
+                    "más largos, con algunas observaciones de varias frases. Se "
+                    "permiten respuestas cortas y solo emoji cuando sean naturales "
+                    "y encajen con el momento; no las reemplaces todas por mini "
+                    "descripciones. Evitá elogios vacíos, repeticiones, comentarios "
+                    "sobre seguir la cuenta y experiencias inventadas. Priorizá "
+                    "variedad real de ritmo, estructura y punto de vista."
                 )
                 aprobados = []
                 bajo_umbral = []
@@ -1182,12 +1184,37 @@ def procesar_post_web():
                 else:
                     # Tras cuatro rondas de reemplazo, completa con candidatos
                     # no críticos de menor nota y avisa en el badge de calidad.
-                    aprobados_top = sorted(aprobados, key=lambda x: x["score"], reverse=True)[:cantidad_objetivo]
-                    seleccionados = sorted(aprobados_top, key=lambda x: x["indice"])
+                    # Elegir por calidad dentro de varios rangos de longitud evita
+                    # que ordenar solo por nota convierta la tanda en 70 comentarios
+                    # largos y parecidos.
+                    def _palabras_comentario(x):
+                        return len(str(x["texto"]).split())
+
+                    grupos = [[], [], [], []]
+                    for x in aprobados:
+                        n = _palabras_comentario(x)
+                        grupos[0 if n <= 3 else 1 if n <= 7 else 2 if n <= 12 else 3].append(x)
+                    cuotas = [int(cantidad_objetivo * .20), int(cantidad_objetivo * .30),
+                              int(cantidad_objetivo * .30), 0]
+                    cuotas[3] = cantidad_objetivo - sum(cuotas[:3])
+                    seleccionados = []
+                    usados = set()
+                    for grupo, cuota in zip(grupos, cuotas):
+                        grupo.sort(key=lambda x: x["score"], reverse=True)
+                        elegidos = grupo[:cuota]
+                        seleccionados.extend(elegidos)
+                        usados.update(x["indice"] for x in elegidos)
                     if len(seleccionados) < cantidad_objetivo:
-                        extras = sorted(bajo_umbral, key=lambda x: x["score"], reverse=True)
-                        extras = extras[:cantidad_objetivo - len(seleccionados)]
-                        seleccionados.extend(sorted(extras, key=lambda x: x["indice"]))
+                        resto = sorted((x for x in aprobados if x["indice"] not in usados),
+                                       key=lambda x: x["score"], reverse=True)
+                        extras = resto[:cantidad_objetivo - len(seleccionados)]
+                        seleccionados.extend(extras)
+                        usados.update(x["indice"] for x in extras)
+                    if len(seleccionados) < cantidad_objetivo:
+                        resto_bajo = sorted((x for x in bajo_umbral if x["indice"] not in usados),
+                                            key=lambda x: x["score"], reverse=True)
+                        seleccionados.extend(resto_bajo[:cantidad_objetivo - len(seleccionados)])
+                    seleccionados.sort(key=lambda x: x["indice"])
                 if not job["cancelado"] and len(seleccionados) >= cantidad_objetivo:
                     seleccionados = seleccionados[:cantidad_objetivo]
                     job["comentarios"] = [x["texto"] for x in seleccionados]
