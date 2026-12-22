@@ -4,6 +4,7 @@ import random
 import re
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from openai import OpenAI
 from pathlib import Path
@@ -195,7 +196,7 @@ _AUDITOR_PESOS = {
 
 def _auditar_tanda_facu(comments, *, caption="", transcription="",
                         photo_description="", account_id=None, user_id=None,
-                        client_id=None, shortcode=""):
+                        client_id=None, shortcode="", _allow_parallel=True):
     """Audita comentarios de Facu con una rúbrica ponderada, sin perfil de marca.
 
     La puntuación no se delega al generador: se ejecuta una llamada separada y
@@ -211,6 +212,51 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         f"Transcripción:\n{transcription or '(no disponible)'}\n\n"
         f"Descripción visual:\n{photo_description or '(no disponible)'}"
     )
+    # Auditar 100+ candidatos en una única respuesta fuerza al modelo a emitir
+    # miles de tokens de JSON y deja la pantalla vacía durante varios minutos.
+    # Evaluamos bloques independientes en paralelo y reunimos las notas antes de
+    # seleccionar. Cada candidato sigue recibiendo una evaluación individual.
+    chunk_size = 50
+    if _allow_parallel and len(comments) > chunk_size:
+        chunks = [comments[i:i + chunk_size]
+                  for i in range(0, len(comments), chunk_size)]
+        with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
+            futures = [pool.submit(
+                _auditar_tanda_facu, chunk,
+                caption=caption, transcription=transcription,
+                photo_description=photo_description, account_id=account_id,
+                user_id=user_id, client_id=client_id, shortcode=shortcode,
+                _allow_parallel=False)
+                for chunk in chunks]
+            resultados = [future.result() for future in futures]
+
+        total = sum(len(chunk) for chunk in chunks)
+        criterios = {
+            key: round(sum(result["criterion_scores"][key] * len(chunk)
+                           for result, chunk in zip(resultados, chunks)) / total, 1)
+            for key in _AUDITOR_PESOS
+        }
+        notas = []
+        criticos = []
+        feedback = []
+        for offset, (result, chunk) in zip(
+                (sum(len(c) for c in chunks[:i]) for i in range(len(chunks))),
+                zip(resultados, chunks)):
+            notas.extend({**item, "index": int(item["index"]) + offset}
+                         for item in result["comment_scores"])
+            criticos.extend(result["critical_violations"])
+            if result["feedback"]:
+                feedback.append(result["feedback"])
+        overall = round(sum(criterios[key] * weight
+                            for key, weight in _AUDITOR_PESOS.items()) / 100, 1)
+        return {
+            "score": overall,
+            "criterion_scores": criterios,
+            "comment_scores": notas,
+            "critical_violations": criticos,
+            "approved": all(result["approved"] for result in resultados),
+            "feedback": "\n".join(feedback),
+        }
     prompt = (
         "Sos un auditor editorial independiente. Evaluá exclusivamente la calidad "
         "de esta tanda de comentarios contra el contenido provisto. No uses ni "
@@ -256,7 +302,8 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "`craft`, `fit_use`, `question`, `humor`, `reaction`, `visual_audio` u "
         "`other`. Devolvé exactamente una entrada por comentario, en el mismo orden. "
         "`score` es una nota global individual. Incluí `issue` solo si la nota es "
-        "inferior a 9 o existe una violación; omitilo para los comentarios que "
+        "inferior a 9 o existe una violación; si aparece, usá una etiqueta de "
+        "hasta 5 palabras, no una explicación larga. Omitilo para los comentarios que "
         "no tengan observaciones.\n\n"
         "Respondé solo JSON válido con esta forma:\n"
         '{"criterion_scores":{"relevance":0,"naturalness":0,'
@@ -272,7 +319,7 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         model=_MODEL_AUDITOR,
         # Una respuesta completa para tandas grandes necesita más que 6k tokens;
         # ese límite cortaba el JSON y hacía fallar toda la generación de Facu.
-        max_output_tokens=max(10000, min(16000, len(comments) * 60)),
+        max_output_tokens=max(5000, min(8000, len(comments) * 60)),
         reasoning={"effort": "low"},
         input=[{"role": "user", "content": _openai_content(prompt)}],
     )

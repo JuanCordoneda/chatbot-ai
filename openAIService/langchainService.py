@@ -1139,11 +1139,12 @@ def procesar_post_web():
                 ultima_nota = None
                 ultima_auditoria = None
                 auditorias_realizadas = 0
-                max_auditorias = 4
+                max_auditorias = 2
                 siguiente_id = 1
-                # Generar candidatos extra en la primera llamada permite elegir
-                # solo los mejor puntuados sin encadenar varias generaciones.
-                buffer_calidad = min(70, max(30, cantidad_objetivo))
+                # Una tanda inicial amplia evita varias rondas secuenciales. La
+                # auditoría se divide en bloques paralelos, así el costo temporal
+                # no crece linealmente con la cantidad solicitada.
+                buffer_calidad = min(240, max(30, int(cantidad_objetivo * 1.8)))
                 cantidad_candidatos = cantidad_objetivo + buffer_calidad
                 job["progreso"].append(
                     f"Generando {cantidad_candidatos} candidatos para seleccionar "
@@ -1153,7 +1154,8 @@ def procesar_post_web():
                         faltan = max(0, cantidad_objetivo - len(aprobados))
                         if faltan == 0:
                             break
-                        cantidad_candidatos = min(70, max(20, faltan + (faltan + 1) // 2))
+                        cantidad_candidatos = min(
+                            240, max(30, faltan + int(faltan * 1.8)))
                         job["progreso"].append(
                             f"Ronda {revision + 1}: buscando {faltan} reemplazos "
                             f"entre {cantidad_candidatos} candidatos para mantener la nota 9+.")
