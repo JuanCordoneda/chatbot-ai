@@ -1131,6 +1131,16 @@ def procesar_post_web():
                     "Revisá y mejorá internamente antes de devolver la tanda; "
                     "entregá solo los mejores comentarios, en la cantidad pedida."
                 )
+                if (prompt_client_id or "").strip().lower() == "vipsportslv":
+                    feedback += (
+                        " Regla específica para este cliente: no escribas “Scorcho” "
+                        "ni “UNC” porque no aparecen en esta publicación. No uses "
+                        "“Money Talks”, “Bookie Killer”, “VIP Sports” o “Vegas” como "
+                        "gritos de marca repetidos; mencioná uno solo si aporta algo "
+                        "concreto a este post y limitá esas referencias a un máximo "
+                        "del 10% de la tanda. Priorizá el debate sobre cash out y la "
+                        "opinión de Steve."
+                    )
                 cantidad_generacion = max(
                     cantidad_objetivo, int(cantidad_objetivo * 1.4) + 1)
                 job["progreso"].append(
