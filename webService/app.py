@@ -1425,7 +1425,11 @@ def procesar():
                   # gasto). Va la cuenta de la SESIÓN, no ?vendedor=: el gasto
                   # es de quien aprieta el botón.
                   "account_id": session.get("account_id"),
-                  "user_id": session.get("user_id")},
+                  "user_id": session.get("user_id"),
+                  # El admin no tiene account_id por diseño. Este indicador
+                  # habilita la auditoría 9+ desde su sesión autenticada para
+                  # que pueda probar calidad sin imputar el gasto a Facu.
+                  "quality_audit": bool(session.get("is_admin"))},
             timeout=30,
         )
         resp.raise_for_status()

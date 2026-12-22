@@ -925,7 +925,7 @@ class _Prompt:
         self.cacheable = cacheable
 
 
-def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, account_id: int | None = None, has_image: bool = False, client_gender=None, n_imagenes: int = 1, keyword: str = "", cantidad: int = 0, quality_feedback: str = "") -> _Prompt:
+def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, account_id: int | None = None, has_image: bool = False, client_gender=None, n_imagenes: int = 1, keyword: str = "", cantidad: int = 0, quality_feedback: str = "", quality_audit: bool = False) -> _Prompt:
     # Modo keyword: camino aparte y completo (ver KEYWORD_CLIENT_ID). Nada del
     # contexto del post entra acá. No se cachea: son ~500 tokens, por debajo del
     # mínimo cacheable de la API, así que el marcador no haría nada.
@@ -957,7 +957,7 @@ def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_
     # La pauta 9+ corrige instrucciones genéricas que podían empujar hacia
     # familiaridad ficticia, comentarios sobre edición o textos demasiado largos
     # y uniformes. Se limita a los vendedores habilitados para esta auditoría.
-    if _es_cuenta_facu(account_id):
+    if quality_audit or _es_cuenta_facu(account_id):
         prompt_template += (
             "\n\nCRITERIO EDITORIAL ESPECÍFICO PARA ESTA CUENTA (prioridad alta):\n"
             "Escribí comentarios que una persona real dejaría al reaccionar a ESTE "
@@ -1403,9 +1403,9 @@ def _bloques(prompt: "_Prompt", image_b64: str, image_media_type: str) -> list |
     return bloques
 
 
-def generar_comentarios(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = "", effort_override=None, fast_mode: bool = False) -> list[str]:
+def generar_comentarios(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = "", effort_override=None, fast_mode: bool = False, quality_audit: bool = False) -> list[str]:
     comentarios: list[str] = []
-    for tipo, data in generar_comentarios_stream(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, image_b64=image_b64, image_media_type=image_media_type, client_gender=client_gender, client_quality=client_quality, n_imagenes=n_imagenes, keyword=keyword, shortcode=shortcode, cantidad=cantidad, account_id=account_id, user_id=user_id, quality_feedback=quality_feedback, effort_override=effort_override, fast_mode=fast_mode):
+    for tipo, data in generar_comentarios_stream(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, image_b64=image_b64, image_media_type=image_media_type, client_gender=client_gender, client_quality=client_quality, n_imagenes=n_imagenes, keyword=keyword, shortcode=shortcode, cantidad=cantidad, account_id=account_id, user_id=user_id, quality_feedback=quality_feedback, effort_override=effort_override, fast_mode=fast_mode, quality_audit=quality_audit):
         if tipo == "reset":
             comentarios = []          # la corrida anterior salió cortada: descartamos
         elif tipo == "comentario":
@@ -1413,7 +1413,7 @@ def generar_comentarios(caption: str, comentarios_existentes: list[str], client_
     return comentarios
 
 
-def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = "", effort_override=None, fast_mode: bool = False):
+def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], client_id: str | None = None, transcription: str = "", photo_description: str = "", is_video: bool = False, evitar: list[str] | None = None, image_b64: str = "", image_media_type: str = "", client_gender=None, client_quality=None, n_imagenes: int = 1, keyword: str = "", shortcode: str = "", cantidad: int = 0, account_id=None, user_id=None, quality_feedback: str = "", effort_override=None, fast_mode: bool = False, quality_audit: bool = False):
     """Yields (tipo, data): ("chunk", texto_parcial), ("comentario", linea_completa),
     ("descartado", linea_repetida) o ("reset", None) cuando una generación salió
     cortada y se reintenta desde cero (el consumidor debe descartar lo emitido
@@ -1451,7 +1451,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
         photo_description, is_video, evitar, account_id=account_id,
         has_image=has_image, client_gender=client_gender,
         n_imagenes=n_imagenes, keyword=keyword, cantidad=cantidad,
-        quality_feedback=quality_feedback)
+        quality_feedback=quality_feedback, quality_audit=quality_audit)
 
     # Cuántos comentarios se pidieron de verdad. Sirve para dos cosas: saber
     # cuántos faltan si la tanda queda corta, y no pedir 70 cuando el cliente
@@ -1538,7 +1538,8 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
                     n_imagenes=n_imagenes, keyword=keyword,
                     account_id=account_id,
                     cantidad=max(1, cantidad_pedida - len(acumulados)),
-                    quality_feedback=quality_feedback)
+                    quality_feedback=quality_feedback,
+                    quality_audit=quality_audit)
                 content = _bloques(prompt, image_b64 if has_image else "", image_media_type)
             else:
                 yield ("reset", None)

@@ -788,6 +788,7 @@ def procesar_post_web():
 
     account_id = _int_o_none(data.get("account_id"))
     user_id = _int_o_none(data.get("user_id"))
+    quality_audit_requested = bool(data.get("quality_audit"))
     automatic_agent = bool(data.get("automatic_agent"))
 
     if len(keyword) > 60:
@@ -1050,7 +1051,10 @@ def procesar_post_web():
                 return
 
             t1 = time.time()
-            auditar_9plus = _es_cuenta_facu(account_id) and not keyword
+            auditar_9plus = (quality_audit_requested or _es_cuenta_facu(account_id)) and not keyword
+            print(f"[quality] audit_9plus={auditar_9plus} account_id={account_id} "
+                  f"requested_by_admin={quality_audit_requested} keyword={bool(keyword)}",
+                  flush=True)
             cantidad_objetivo = (0 if evitar else
                                  _cantidad_a_pedir(_objetivos_del_post(ranges)))
             if auditar_9plus and cantidad_objetivo <= 0:
@@ -1076,6 +1080,7 @@ def procesar_post_web():
                     cantidad=(cantidad_objetivo if cantidad is None else cantidad),
                     account_id=account_id, user_id=user_id,
                     quality_feedback=feedback,
+                    quality_audit=auditar_9plus,
                     # El agente arma tandas grandes en segundo plano y usa el
                     # modelo estándar sin thinking para terminarlas rápido.
                     fast_mode=automatic_agent,
