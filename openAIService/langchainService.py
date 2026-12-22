@@ -1113,18 +1113,21 @@ def procesar_post_web():
                 evitar_revision = list(evitar or [])
                 feedback = (
                     "Objetivo editorial de esta primera tanda: cada comentario debe "
-                    "alcanzar al menos 8/10. Antes de entregarlo, comprobá que sea "
-                    "específico al post, natural en inglés de USA, distinto de los "
-                    "demás y factual. Esta distribución de longitud prevalece sobre "
-                    "cualquier instrucción anterior que la contradiga: 15% de 1-3 "
-                    "palabras, 40% de 4-7, 30% de 8-12 y 15% de 13 o más, con al "
-                    "menos cinco comentarios narrativos largos. No hagas todos como "
-                    "mini descripciones: combiná reacciones breves naturales, frases "
-                    "cortas concretas, preguntas, humor y algunas observaciones "
-                    "largas. Las respuestas solo emoji están permitidas en una minoría. "
-                    "Evitá elogios vacíos, repetir el mismo detalle, comentarios sobre "
-                    "seguir la cuenta y experiencias inventadas. Cambiá de ritmo, "
-                    "estructura y punto de vista entre líneas."
+                    "alcanzar al menos 8/10 y sonar escrito por una persona distinta, "
+                    "no por un redactor. Usá el caption como contexto factual: no lo "
+                    "ignores para perseguir un detalle visual llamativo. Priorizá el "
+                    "tema central del post y repartí las ideas entre el resultado, el "
+                    "trabajo o proceso, el encaje/uso, preguntas útiles, humor leve y "
+                    "reacciones casuales. Ningún detalle incidental (por ejemplo humo, "
+                    "luz o música) debe dominar más del 10% de la tanda; no repitas el "
+                    "mismo chiste, metáfora o duda con palabras distintas. Evitá "
+                    "especular sobre cosas que el material no confirma y no inventes "
+                    "visitas, compras, experiencia personal ni relación previa con la "
+                    "cuenta. Esta mezcla de longitudes prevalece sobre otras reglas: "
+                    "20% de 1-3 palabras, 40% de 4-7, 30% de 8-12 y 10% de 13 o más; "
+                    "solo unos pocos superan 20 palabras. Las reacciones cortas y los "
+                    "emojis solos están permitidos si suenan naturales. No llenes cada "
+                    "línea con una descripción o comparación ingeniosa."
                 )
                 aprobados = []
                 bajo_umbral = []
@@ -1163,8 +1166,13 @@ def procesar_post_web():
                     hay_criticos = bool(auditoria["critical_violations"])
                     for indice, comentario in enumerate(candidatos, 1):
                         item = items.get(indice, {})
+                        angulo = str(item.get("angle", "other")).strip().lower()
+                        if angulo not in {"result", "craft", "fit_use", "question",
+                                          "humor", "reaction", "visual_audio", "other"}:
+                            angulo = "other"
                         registro = {"texto": comentario, "score": item.get("score", 0),
-                                    "issue": item.get("issue", ""), "indice": indice}
+                                    "issue": item.get("issue", ""), "indice": indice,
+                                    "angulo": angulo}
                         if not item.get("critical") and not hay_criticos:
                             if registro["score"] >= 8:
                                 aprobados.append(registro)
@@ -1184,8 +1192,8 @@ def procesar_post_web():
                 if job["cancelado"]:
                     job["comentarios"] = []
                 else:
-                    # Tras cuatro rondas de reemplazo, completa con candidatos
-                    # no críticos de menor nota y avisa en el badge de calidad.
+                    # Completa con candidatos no críticos de menor nota y avisa
+                    # en el badge si no alcanza 8/10.
                     # Elegir por calidad dentro de varios rangos de longitud evita
                     # que ordenar solo por nota convierta la tanda en 70 comentarios
                     # largos y parecidos.
@@ -1196,20 +1204,46 @@ def procesar_post_web():
                     for x in aprobados:
                         n = _palabras_comentario(x)
                         grupos[0 if n <= 3 else 1 if n <= 7 else 2 if n <= 12 else 3].append(x)
-                    cuotas = [int(cantidad_objetivo * .15), int(cantidad_objetivo * .40),
+                    cuotas = [int(cantidad_objetivo * .20), int(cantidad_objetivo * .40),
                               int(cantidad_objetivo * .30), 0]
                     cuotas[3] = cantidad_objetivo - sum(cuotas[:3])
                     seleccionados = []
                     usados = set()
+                    angulos = {}
+                    max_por_angulo = max(8, int(cantidad_objetivo * .25 + .5))
                     for grupo, cuota in zip(grupos, cuotas):
                         grupo.sort(key=lambda x: x["score"], reverse=True)
-                        elegidos = grupo[:cuota]
+                        elegidos = []
+                        for x in grupo:
+                            if len(elegidos) >= cuota:
+                                break
+                            angulo = x.get("angulo", "other")
+                            if angulos.get(angulo, 0) < max_por_angulo:
+                                elegidos.append(x)
+                                angulos[angulo] = angulos.get(angulo, 0) + 1
+                        if len(elegidos) < cuota:
+                            for x in grupo:
+                                if len(elegidos) >= cuota:
+                                    break
+                                if x["indice"] not in {e["indice"] for e in elegidos}:
+                                    elegidos.append(x)
+                                    angulos[x.get("angulo", "other")] = angulos.get(x.get("angulo", "other"), 0) + 1
                         seleccionados.extend(elegidos)
                         usados.update(x["indice"] for x in elegidos)
                     if len(seleccionados) < cantidad_objetivo:
                         resto = sorted((x for x in aprobados if x["indice"] not in usados),
                                        key=lambda x: x["score"], reverse=True)
-                        extras = resto[:cantidad_objetivo - len(seleccionados)]
+                        extras = []
+                        for x in resto:
+                            if len(extras) + len(seleccionados) >= cantidad_objetivo:
+                                break
+                            if angulos.get(x["angulo"], 0) < max_por_angulo:
+                                extras.append(x)
+                                angulos[x["angulo"]] = angulos.get(x["angulo"], 0) + 1
+                        if len(extras) + len(seleccionados) < cantidad_objetivo:
+                            extra_ids = {x["indice"] for x in extras}
+                            extras.extend(x for x in resto if x["indice"] not in extra_ids
+                                          and len(extras) + len(seleccionados) < cantidad_objetivo)
                         seleccionados.extend(extras)
                         usados.update(x["indice"] for x in extras)
                     if len(seleccionados) < cantidad_objetivo:

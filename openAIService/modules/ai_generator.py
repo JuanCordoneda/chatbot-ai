@@ -233,7 +233,9 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "merecer 8/10 o más si suena natural, encaja con el post y aporta una voz "
         "distinta. No exijas que cada comentario describa un detalle o haga una "
         "pregunta; penalizá lo genérico o repetido, no la variedad de longitud. "
-        "devolvé exactamente una entrada por comentario, en el mismo orden. "
+        "Asigná además un solo `angle` que resuma su idea principal: `result`, "
+        "`craft`, `fit_use`, `question`, `humor`, `reaction`, `visual_audio` u "
+        "`other`. Devolvé exactamente una entrada por comentario, en el mismo orden. "
         "`score` es una nota global individual. Incluí `issue` solo si la nota es "
         "inferior a 8 o existe una violación; omitilo para los comentarios que "
         "no tengan observaciones.\n\n"
@@ -242,7 +244,7 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         '"content_accuracy":0,"instruction_compliance":0,'
         '"contextual_humor":0,"hype":0,"question_quality":0,'
         '"conceptual_diversity":0,"no_filler":0,"authenticity":0},'
-        '"comment_scores":[{"index":1,"score":0,"critical":false}],'
+        '"comment_scores":[{"index":1,"score":0,"critical":false,"angle":"reaction"}],'
         '"critical_violations":[],"revision_notes":[]}\n\n'
         f"CONTEXTO DEL POST\n{post_context}\n\n"
         f"TANDA A EVALUAR ({len(comments)} comentarios)\n{numbered}"
