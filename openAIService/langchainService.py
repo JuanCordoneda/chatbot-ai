@@ -943,7 +943,7 @@ def procesar_post_web():
             # El cliente todavía no se detectó (sale del post ya scrapeado), así
             # que la visión se imputa por cuenta/usuario nomás.
             quality_fast = (quality_audit_requested or _es_cuenta_facu(account_id)) and not keyword
-            post_data = scrape_post(post_url, ligero=bool(keyword) or quality_fast,
+            post_data = scrape_post(post_url, ligero=bool(keyword),
                                     account_id=account_id, user_id=user_id)
             t_scrape = time.time() - t0
             print(f"[TIMING] scrape: {t_scrape:.2f}s", flush=True)
