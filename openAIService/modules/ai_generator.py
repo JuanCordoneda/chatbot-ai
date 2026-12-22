@@ -228,6 +228,10 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "humor o hype cuando el contenido sea serio. Penalizá las estructuras "
         "repetidas, la longitud innecesaria, las metáforas forzadas y el foco "
         "recurrente en cámara, edición o música cuando el tema principal sea otro. "
+        "Penalizá también nombres, apodos, personajes, bromas internas o slogans "
+        "de la cuenta que no aparezcan ni tengan una conexión clara con este post; "
+        "no inventes lore de seguidores. Comentarios compuestos solo por emojis "
+        "no pueden superar 8/10. "
         "Un 9/10 significa que el comentario ya está listo para publicarse: es "
         "natural, concreto, fiel al post y distinto de los demás; no regales "
         "puntaje alto por ser simplemente aceptable.\n"
@@ -977,7 +981,9 @@ def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_
             "Antes de incluir una línea, comprobá: ¿es específica de este post?, "
             "¿suena natural en una sección de comentarios?, ¿aporta algo distinto "
             "a las otras líneas? Si no, reescribila o descartala. No agregues "
-            "contexto de perfil, biografía ni relaciones con el autor."
+            "contexto de perfil, biografía ni relaciones con el autor. No inventes "
+            "apodos, personajes, slogans o bromas internas de la cuenta; usalos "
+            "solo si aparecen o se entienden claramente en este post."
         )
 
     # Desde acá se arma el tramo del CONTEXTO DEL POST (ver _Prompt): todo lo que
@@ -1440,7 +1446,12 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
           + (f" {etiqueta_esfuerzo}" if not modo_keyword else "")
           + f" user={user_id} account={account_id}"
           + (f" keyword={keyword!r}" if modo_keyword else ""), flush=True)
-    prompt = _load_prompt_partes(caption, comentarios_existentes, client_id, transcription, photo_description, is_video, evitar, has_image=has_image, client_gender=client_gender, n_imagenes=n_imagenes, keyword=keyword, cantidad=cantidad, quality_feedback=quality_feedback)
+    prompt = _load_prompt_partes(
+        caption, comentarios_existentes, client_id, transcription,
+        photo_description, is_video, evitar, account_id=account_id,
+        has_image=has_image, client_gender=client_gender,
+        n_imagenes=n_imagenes, keyword=keyword, cantidad=cantidad,
+        quality_feedback=quality_feedback)
 
     # Cuántos comentarios se pidieron de verdad. Sirve para dos cosas: saber
     # cuántos faltan si la tanda queda corta, y no pedir 70 cuando el cliente
@@ -1525,6 +1536,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
                     photo_description, is_video, (evitar or []) + acumulados,
                     has_image=has_image, client_gender=client_gender,
                     n_imagenes=n_imagenes, keyword=keyword,
+                    account_id=account_id,
                     cantidad=max(1, cantidad_pedida - len(acumulados)),
                     quality_feedback=quality_feedback)
                 content = _bloques(prompt, image_b64 if has_image else "", image_media_type)

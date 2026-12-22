@@ -1122,11 +1122,12 @@ def procesar_post_web():
                     "luz o música) debe dominar más del 10% de la tanda; no repitas el "
                     "mismo chiste, metáfora o duda con palabras distintas. Evitá "
                     "especular sobre cosas que el material no confirma y no inventes "
-                    "visitas, compras, experiencia personal ni relación previa con la "
+                    "apodos, personajes o bromas internas ausentes del post, ni "
+                    "visitas, compras, experiencia personal o relación previa con la "
                     "cuenta. Esta mezcla de longitudes prevalece sobre otras reglas: "
                     "20% de 1-3 palabras, 40% de 4-7, 30% de 8-12 y 10% de 13 o más; "
-                    "solo unos pocos superan 20 palabras. Las reacciones cortas y los "
-                    "emojis solos están permitidos si suenan naturales. No llenes cada "
+                    "solo unos pocos superan 20 palabras. Las reacciones cortas deben "
+                    "tener una idea completa; no uses solo emojis. No llenes cada "
                     "línea con una descripción o comparación ingeniosa."
                 )
                 aprobados = []
