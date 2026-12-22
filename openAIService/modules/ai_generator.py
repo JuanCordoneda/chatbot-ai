@@ -1512,10 +1512,12 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
     # En modo normal es lo que se pidió (menos la tolerancia), pero nunca más
     # que la propia cantidad pedida. Sin el min(), reemplazos de 7 o 12 se
     # reintentaban cuatro veces aunque ya hubieran entregado todo lo solicitado.
+    tolerancia_tanda = (0.65 if fast_mode and quality_audit
+                        else _TOLERANCIA_TANDA)
     suficiente = (max(1, int(KEYWORD_CANTIDAD * 0.75)) if modo_keyword
                   else min(cantidad_pedida,
                            max(_MIN_COMENTARIOS,
-                               int(cantidad_pedida * _TOLERANCIA_TANDA))))
+                               int(cantidad_pedida * tolerancia_tanda))))
 
     content = _bloques(prompt, image_b64 if has_image else "", image_media_type)
     extra_intento = {"reasoning": razonamiento}

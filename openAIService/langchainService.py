@@ -1131,8 +1131,8 @@ def procesar_post_web():
                     "Revisá y mejorá internamente antes de devolver la tanda; "
                     "entregá solo los mejores comentarios, en la cantidad pedida."
                 )
-                cantidad_generacion = max(cantidad_objetivo,
-                                          int(cantidad_objetivo / 0.9) + 1)
+                cantidad_generacion = max(
+                    cantidad_objetivo, int(cantidad_objetivo * 1.4) + 1)
                 job["progreso"].append(
                     "Generación rápida con pauta editorial 9+; sin auditoría posterior.")
                 job["progreso"].append(
