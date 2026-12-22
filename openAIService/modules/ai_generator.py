@@ -221,10 +221,10 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "humor o hype cuando el contenido sea serio. Penalizá las estructuras "
         "repetidas, la longitud innecesaria, las metáforas forzadas y el foco "
         "recurrente en cámara, edición o música cuando el tema principal sea otro. "
-        "Un 8/10 significa que el comentario ya está listo para publicarse: es "
-        "natural, concreto, fiel al post y distinto de los demás; no regales 8 "
-        "por ser simplemente aceptable.\n"
-        "Conservá cada comentario individual con nota de 8/10 o más y sin "
+        "Un 9/10 significa que el comentario ya está listo para publicarse: es "
+        "natural, concreto, fiel al post y distinto de los demás; no regales "
+        "puntaje alto por ser simplemente aceptable.\n"
+        "Conservá cada comentario individual con nota de 9/10 o más y sin "
         "violación crítica. Una nota global baja de la tanda no invalida por sí "
         "sola los comentarios individuales que sí pasan.\n"
         "Calculá cada puntuación de criterio de forma independiente. Para precisión "
@@ -235,7 +235,7 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "Puntuá TAMBIÉN cada comentario individual de 0 a 10 en relevancia, "
         "naturalidad, precisión, autenticidad y cumplimiento. En `comment_scores`, "
         "no penalices un comentario solo por ser breve: una reacción corta puede "
-        "merecer 8/10 o más si suena natural, encaja con el post y aporta una voz "
+        "merecer 9/10 o más si suena natural, encaja con el post y aporta una voz "
         "distinta. No exijas que cada comentario describa un detalle o haga una "
         "pregunta; penalizá lo genérico, forzado o repetido, no la variedad de "
         "longitud. Compará cada comentario con el resto de la tanda: si cambia "
@@ -245,7 +245,7 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "`craft`, `fit_use`, `question`, `humor`, `reaction`, `visual_audio` u "
         "`other`. Devolvé exactamente una entrada por comentario, en el mismo orden. "
         "`score` es una nota global individual. Incluí `issue` solo si la nota es "
-        "inferior a 8 o existe una violación; omitilo para los comentarios que "
+        "inferior a 9 o existe una violación; omitilo para los comentarios que "
         "no tengan observaciones.\n\n"
         "Respondé solo JSON válido con esta forma:\n"
         '{"criterion_scores":{"relevance":0,"naturalness":0,'
@@ -300,12 +300,12 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         f'Comentario #{x["index"]}: {x.get("issue") or "violación crítica"}'
         for x in per_comment if x.get("critical")
     )
-    bajos = [x for x in per_comment if x["score"] < 8]
+    bajos = [x for x in per_comment if x["score"] < 9]
     # Los criterios de tanda son diagnósticos; la inclusión la decide cada
     # comentario. Así un comentario de 8+ no cae por el promedio de la tanda.
     aprobada = not bajos and not critical
     feedback = []
-    low_criteria = [f"{k}={scores[k]:.1f}" for k in _AUDITOR_PESOS if scores[k] < 8]
+    low_criteria = [f"{k}={scores[k]:.1f}" for k in _AUDITOR_PESOS if scores[k] < 9]
     if low_criteria:
         feedback.append("Criterios bajo 8 (diagnóstico): " + ", ".join(low_criteria))
     if bajos:
@@ -962,7 +962,9 @@ def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_
             "Alterná comentarios muy cortos, medianos y algunos largos; no hagas "
             "que todos expliquen el post, tengan la misma estructura o rematen "
             "con una ocurrencia. Que cada línea aporte una idea diferente y no "
-            "repita el mismo detalle con sinónimos. Preferí claridad y voz humana "
+            "repita el mismo detalle con sinónimos. Incluso los comentarios cortos "
+            "deben expresar una reacción o idea completa; no uses líneas formadas "
+            "solo por emojis ni elogios vacíos. Preferí claridad y voz humana "
             "a frases ingeniosas por obligación. Evitá elogios vacíos, metáforas "
             "forzadas y afirmaciones no verificables.\n"
             "Antes de incluir una línea, comprobá: ¿es específica de este post?, "

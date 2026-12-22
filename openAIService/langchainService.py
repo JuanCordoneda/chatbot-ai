@@ -1113,7 +1113,7 @@ def procesar_post_web():
                 evitar_revision = list(evitar or [])
                 feedback = (
                     "Objetivo editorial de esta primera tanda: cada comentario debe "
-                    "alcanzar al menos 8/10 y sonar escrito por una persona distinta, "
+                    "alcanzar al menos 9/10 y sonar escrito por una persona distinta, "
                     "no por un redactor. Usá el caption como contexto factual: no lo "
                     "ignores para perseguir un detalle visual llamativo. Priorizá el "
                     "tema central del post y repartí las ideas entre el resultado, el "
@@ -1130,19 +1130,27 @@ def procesar_post_web():
                     "línea con una descripción o comparación ingeniosa."
                 )
                 aprobados = []
-                bajo_umbral = []
                 ultima_nota = None
                 ultima_auditoria = None
                 auditorias_realizadas = 0
-                max_auditorias = 1  # una auditoría; evita rondas lentas de reemplazo
+                max_auditorias = 4
+                siguiente_id = 1
                 # Generar candidatos extra en la primera llamada permite elegir
                 # solo los mejor puntuados sin encadenar varias generaciones.
-                buffer_calidad = min(70, max(15, cantidad_objetivo))
+                buffer_calidad = min(70, max(30, cantidad_objetivo))
                 cantidad_candidatos = cantidad_objetivo + buffer_calidad
                 job["progreso"].append(
                     f"Generando {cantidad_candidatos} candidatos para seleccionar "
                     f"los {cantidad_objetivo} mejor puntuados.")
                 for revision in range(max_auditorias):
+                    if revision:
+                        faltan = max(0, cantidad_objetivo - len(aprobados))
+                        if faltan == 0:
+                            break
+                        cantidad_candidatos = min(70, max(20, faltan + (faltan + 1) // 2))
+                        job["progreso"].append(
+                            f"Ronda {revision + 1}: buscando {faltan} reemplazos "
+                            f"entre {cantidad_candidatos} candidatos para mantener la nota 9+.")
                     candidatos, cancelado = _generar_y_guardar_comentarios(
                         evitar_revision, feedback, retener=True,
                         cantidad=cantidad_candidatos)
@@ -1163,7 +1171,6 @@ def procesar_post_web():
                     ultima_nota = auditoria["score"]
                     ultima_auditoria = auditoria
                     items = {int(x["index"]): x for x in auditoria["comment_scores"]}
-                    hay_criticos = bool(auditoria["critical_violations"])
                     for indice, comentario in enumerate(candidatos, 1):
                         item = items.get(indice, {})
                         angulo = str(item.get("angle", "other")).strip().lower()
@@ -1171,29 +1178,30 @@ def procesar_post_web():
                                           "humor", "reaction", "visual_audio", "other"}:
                             angulo = "other"
                         registro = {"texto": comentario, "score": item.get("score", 0),
-                                    "issue": item.get("issue", ""), "indice": indice,
+                                    "issue": item.get("issue", ""), "indice": siguiente_id,
                                     "angulo": angulo}
-                        if not item.get("critical") and not hay_criticos:
-                            if registro["score"] >= 8:
-                                aprobados.append(registro)
-                            else:
-                                bajo_umbral.append(registro)
+                        siguiente_id += 1
+                        if not item.get("critical") and registro["score"] >= 9:
+                            aprobados.append(registro)
                     evitar_revision.extend(candidatos)
                     if len(aprobados) >= cantidad_objetivo:
                         break
                     if revision + 1 < max_auditorias:
                         job["progreso"].append(
-                            f"Pasaron {len(aprobados)} comentarios con 8/10 o más; "
-                            f"se buscarán {cantidad_objetivo - len(aprobados)} reemplazos.")
-                        feedback = (auditoria["feedback"] + "\n" if auditoria["feedback"] else "") + (
-                            f"Generá {cantidad_objetivo - len(aprobados)} reemplazos. "
-                            "Se incluyen comentarios individuales con nota 8/10 o más; "
-                            "no repitas los comentarios ya evaluados.")
+                            f"Aprobaron {len(aprobados)} con 9/10 o más; "
+                            f"faltan {cantidad_objetivo - len(aprobados)} para completar la tanda.")
+                        feedback = (
+                            "ESTÁNDAR OBLIGATORIO: cada comentario debe merecer 9/10 o más. "
+                            "Mejorá precisión, naturalidad y originalidad; eliminá moldes "
+                            "parecidos, comentarios genéricos y detalles secundarios. "
+                            "No repitas ni parafrasees lo ya generado.\n" +
+                            (auditoria["feedback"] + "\n" if auditoria["feedback"] else "") +
+                            f"Generá {cantidad_objetivo - len(aprobados)} comentarios nuevos "
+                            "de calidad sobresaliente; todos los candidatos serán auditados.")
                 if job["cancelado"]:
                     job["comentarios"] = []
                 else:
-                    # Completa con candidatos no críticos de menor nota y avisa
-                    # en el badge si no alcanza 8/10.
+                    # Selecciona exclusivamente comentarios que alcanzaron 9/10.
                     # Elegir por calidad dentro de varios rangos de longitud evita
                     # que ordenar solo por nota convierta la tanda en 70 comentarios
                     # largos y parecidos.
@@ -1246,19 +1254,15 @@ def procesar_post_web():
                                           and len(extras) + len(seleccionados) < cantidad_objetivo)
                         seleccionados.extend(extras)
                         usados.update(x["indice"] for x in extras)
-                    if len(seleccionados) < cantidad_objetivo:
-                        resto_bajo = sorted((x for x in bajo_umbral if x["indice"] not in usados),
-                                            key=lambda x: x["score"], reverse=True)
-                        seleccionados.extend(resto_bajo[:cantidad_objetivo - len(seleccionados)])
                     seleccionados.sort(key=lambda x: x["indice"])
                 if not job["cancelado"] and len(seleccionados) >= cantidad_objetivo:
                     seleccionados = seleccionados[:cantidad_objetivo]
                     job["comentarios"] = [x["texto"] for x in seleccionados]
                     nota_final = sum(x["score"] for x in seleccionados) / len(seleccionados)
-                    bajo_8_entregados = sum(x["score"] < 8 for x in seleccionados)
+                    bajo_9_entregados = sum(x["score"] < 9 for x in seleccionados)
                     job["meta"]["auditoria_comentarios"] = {
                         "score": round(nota_final, 1),
-                        "aprobada": bajo_8_entregados == 0,
+                        "aprobada": bajo_9_entregados == 0,
                         "criterios": (ultima_auditoria or {}).get("criterion_scores", {}),
                         "puntajes_individuales": [
                             {"indice": i, "score": x["score"], "critico": False,
@@ -1266,21 +1270,21 @@ def procesar_post_web():
                              "angulo": x.get("angulo", "other")}
                             for i, x in enumerate(seleccionados, 1)
                         ],
-                        "comentarios_menor_a_8": bajo_8_entregados,
+                        "comentarios_menor_a_9": bajo_9_entregados,
                         "incumplimientos_criticos": 0,
                     }
-                    if bajo_8_entregados:
+                    if bajo_9_entregados:
                         job["progreso"].append(
                             f"⚠️ Tanda completa: {len(job['comentarios'])} comentarios. "
-                            f"{bajo_8_entregados} quedaron por debajo de 8/10; "
+                            f"{bajo_9_entregados} quedaron por debajo de 9/10; "
                             f"se hicieron {max(0, auditorias_realizadas - 1)} rondas de reemplazo.")
                     else:
                         job["progreso"].append(
                             f"✅ Tanda completa: {len(job['comentarios'])} comentarios, "
-                            f"todos con 8/10 o más (promedio {nota_final:.1f}/10).")
+                            f"todos con 9/10 o más (promedio {nota_final:.1f}/10).")
                 elif not job["cancelado"]:
                     job["comentarios"] = []
-                    motivo = (f"No se pudo completar la tanda solicitada con comentarios de 8/10 o más "
+                    motivo = (f"No se pudo completar la tanda solicitada con comentarios de 9/10 o más "
                               f"tras {max_auditorias} auditorías "
                               f"(última nota de tanda: {ultima_nota if ultima_nota is not None else 'sin nota'}/10). "
                               "No se pudo completar la cantidad pedida; volvé a generar para reintentar.")
