@@ -218,7 +218,12 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "preguntas útiles y específicas; variedad de ideas y funciones; ausencia "
         "de relleno y repetición; autenticidad, sin presentar experiencias "
         "personales o testimonios inventados como hechos. No penalices por faltar "
-        "humor o hype cuando el contenido sea serio.\n"
+        "humor o hype cuando el contenido sea serio. Penalizá las estructuras "
+        "repetidas, la longitud innecesaria, las metáforas forzadas y el foco "
+        "recurrente en cámara, edición o música cuando el tema principal sea otro. "
+        "Un 8/10 significa que el comentario ya está listo para publicarse: es "
+        "natural, concreto, fiel al post y distinto de los demás; no regales 8 "
+        "por ser simplemente aceptable.\n"
         "Conservá cada comentario individual con nota de 8/10 o más y sin "
         "violación crítica. Una nota global baja de la tanda no invalida por sí "
         "sola los comentarios individuales que sí pasan.\n"
@@ -232,7 +237,10 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
         "no penalices un comentario solo por ser breve: una reacción corta puede "
         "merecer 8/10 o más si suena natural, encaja con el post y aporta una voz "
         "distinta. No exijas que cada comentario describa un detalle o haga una "
-        "pregunta; penalizá lo genérico o repetido, no la variedad de longitud. "
+        "pregunta; penalizá lo genérico, forzado o repetido, no la variedad de "
+        "longitud. Compará cada comentario con el resto de la tanda: si cambia "
+        "solo unas palabras pero conserva la misma idea o molde, bajá la nota y "
+        "explicalo en `issue`. "
         "Asigná además un solo `angle` que resuma su idea principal: `result`, "
         "`craft`, `fit_use`, `question`, `humor`, `reaction`, `visual_audio` u "
         "`other`. Devolvé exactamente una entrada por comentario, en el mismo orden. "
@@ -933,6 +941,35 @@ def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_
     prompt_template = (template
                        .replace("{caption}", caption)
                        .replace("{comentarios_existentes}", existentes_str))
+
+    # Facu pidió comentarios de alta calidad sin una voz de marca inventada.
+    # Esta pauta específica corrige instrucciones genéricas que podían empujar
+    # hacia familiaridad ficticia, comentarios sobre edición o textos demasiado
+    # largos y uniformes. Se limita a su cuenta.
+    if _es_cuenta_facu(account_id):
+        prompt_template += (
+            "\n\nCRITERIO EDITORIAL ESPECÍFICO PARA ESTA CUENTA (prioridad alta):\n"
+            "Escribí comentarios que una persona real dejaría al reaccionar a ESTE "
+            "post. El tema, la idea o el resultado principal del post manda; usá "
+            "caption, audio e imagen como evidencia complementaria, sin ignorar "
+            "ninguno cuando aporte contexto. No fuerces referencias a edición, "
+            "cámara, planos, ritmo, música o producción. No finjas ser cliente, "
+            "haber visitado el lugar, conocer al autor ni haber vivido algo que el "
+            "post no confirma.\n"
+            "Buscá variedad real de pensamiento y ritmo: reacción espontánea, "
+            "observación concreta del tema, pregunta que invite respuesta, humor "
+            "cuando encaje, opinión breve y alguna observación desarrollada. "
+            "Alterná comentarios muy cortos, medianos y algunos largos; no hagas "
+            "que todos expliquen el post, tengan la misma estructura o rematen "
+            "con una ocurrencia. Que cada línea aporte una idea diferente y no "
+            "repita el mismo detalle con sinónimos. Preferí claridad y voz humana "
+            "a frases ingeniosas por obligación. Evitá elogios vacíos, metáforas "
+            "forzadas y afirmaciones no verificables.\n"
+            "Antes de incluir una línea, comprobá: ¿es específica de este post?, "
+            "¿suena natural en una sección de comentarios?, ¿aporta algo distinto "
+            "a las otras líneas? Si no, reescribila o descartala. No agregues "
+            "contexto de perfil, biografía ni relaciones con el autor."
+        )
 
     # Desde acá se arma el tramo del CONTEXTO DEL POST (ver _Prompt): todo lo que
     # es igual para todas las tandas de este post pero distinto entre posts.
