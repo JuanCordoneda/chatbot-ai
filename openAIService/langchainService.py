@@ -1050,17 +1050,17 @@ def procesar_post_web():
                 return
 
             t1 = time.time()
-            auditar_facu = _es_cuenta_facu(account_id) and not keyword
+            auditar_9plus = _es_cuenta_facu(account_id) and not keyword
             cantidad_objetivo = (0 if evitar else
                                  _cantidad_a_pedir(_objetivos_del_post(ranges)))
-            if auditar_facu and cantidad_objetivo <= 0:
+            if auditar_9plus and cantidad_objetivo <= 0:
                 # Sin cantidades configuradas, el generador usa su default; la
                 # auditoría debe exigir y completar esa misma tanda (normalmente 70).
                 cantidad_objetivo = _COMENTARIOS_DEFAULT
 
             def _generar_y_guardar_comentarios(evitar_actual, feedback="", retener=False,
                                                cantidad=None):
-                """Consume una tanda. La de Facu se retiene hasta aprobar la auditoría."""
+                """Consume una tanda y, si corresponde, la retiene para auditarla."""
                 salida = []
                 for tipo, data in generar_comentarios_stream(
                     post_data.caption, post_data.comments, prompt_client_id,
@@ -1107,9 +1107,9 @@ def procesar_post_web():
 
             job["progreso"].append(
                 "Generando comentarios con IA..." +
-                (" Se auditará la tanda antes de mostrarla." if auditar_facu else ""))
+                (" Se auditará la tanda antes de mostrarla." if auditar_9plus else ""))
 
-            if auditar_facu:
+            if auditar_9plus:
                 evitar_revision = list(evitar or [])
                 feedback = (
                     "Objetivo editorial de esta primera tanda: cada comentario debe "
@@ -1160,7 +1160,7 @@ def procesar_post_web():
                         break
                     job["current_chunk"] = ""
                     job["progreso"].append(
-                        f"Auditoría editorial de Facu ({revision + 1}/{max_auditorias})...")
+                        f"Auditoría editorial 9+ ({revision + 1}/{max_auditorias})...")
                     auditoria = _auditar_tanda_facu(
                         candidatos, caption=post_data.caption,
                         transcription=post_data.transcription,

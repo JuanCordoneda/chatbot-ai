@@ -33,6 +33,13 @@ _MODEL_PRO = os.environ.get("CROW_MODEL_PRO", "gpt-6.2-sol")
 _MODEL_STANDARD = os.environ.get("CROW_MODEL_STANDARD", "gpt-6.1-terra")
 _MODEL_AUDITOR = os.environ.get("CROW_MODEL_AUDITOR", "gpt-6.2-sol")
 _FACU_ACCOUNT_SLUG = os.environ.get("CROW_FACU_ACCOUNT_SLUG", "growi-facu").strip().lower()
+_QUALITY_AUDIT_ACCOUNT_SLUGS = {
+    slug.strip().lower()
+    for slug in os.environ.get("CROW_QUALITY_AUDIT_ACCOUNT_SLUGS", "growi-admin").split(",")
+    if slug.strip()
+}
+if _FACU_ACCOUNT_SLUG:
+    _QUALITY_AUDIT_ACCOUNT_SLUGS.add(_FACU_ACCOUNT_SLUG)
 
 # La descripción de la foto NO usa el modelo del cliente: describir en 5
 # oraciones lo que se ve en una imagen no mejora con el modelo caro, y es una
@@ -328,12 +335,13 @@ def _auditar_tanda_facu(comments, *, caption="", transcription="",
 
 
 def _es_cuenta_facu(account_id) -> bool:
-    """Identifica la cuenta de Facu por slug, sin depender de un ID de DB."""
-    if account_id is None or _repo is None or not _FACU_ACCOUNT_SLUG:
+    """Activa la auditoría de calidad por slug de vendedor, no por ID fijo."""
+    if account_id is None or _repo is None or not _QUALITY_AUDIT_ACCOUNT_SLUGS:
         return False
     try:
         cuenta = _repo.get_vendedor(int(account_id))
-        return (cuenta or {}).get("slug", "").strip().lower() == _FACU_ACCOUNT_SLUG
+        slug = (cuenta or {}).get("slug", "").strip().lower()
+        return slug in _QUALITY_AUDIT_ACCOUNT_SLUGS
     except Exception as e:
         print(f"[ai] no pude identificar cuenta premium ({e})", flush=True)
         return False
@@ -942,10 +950,9 @@ def _load_prompt_partes(caption: str, comentarios_existentes: list[str], client_
                        .replace("{caption}", caption)
                        .replace("{comentarios_existentes}", existentes_str))
 
-    # Facu pidió comentarios de alta calidad sin una voz de marca inventada.
-    # Esta pauta específica corrige instrucciones genéricas que podían empujar
-    # hacia familiaridad ficticia, comentarios sobre edición o textos demasiado
-    # largos y uniformes. Se limita a su cuenta.
+    # La pauta 9+ corrige instrucciones genéricas que podían empujar hacia
+    # familiaridad ficticia, comentarios sobre edición o textos demasiado largos
+    # y uniformes. Se limita a los vendedores habilitados para esta auditoría.
     if _es_cuenta_facu(account_id):
         prompt_template += (
             "\n\nCRITERIO EDITORIAL ESPECÍFICO PARA ESTA CUENTA (prioridad alta):\n"
