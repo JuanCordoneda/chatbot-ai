@@ -1262,7 +1262,8 @@ def procesar_post_web():
                         "criterios": (ultima_auditoria or {}).get("criterion_scores", {}),
                         "puntajes_individuales": [
                             {"indice": i, "score": x["score"], "critico": False,
-                             "observacion": x.get("issue", "")}
+                             "observacion": x.get("issue", ""),
+                             "angulo": x.get("angulo", "other")}
                             for i, x in enumerate(seleccionados, 1)
                         ],
                         "comentarios_menor_a_8": bajo_8_entregados,
