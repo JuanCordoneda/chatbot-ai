@@ -1115,14 +1115,16 @@ def procesar_post_web():
                     "Objetivo editorial de esta primera tanda: cada comentario debe "
                     "alcanzar al menos 8/10. Antes de entregarlo, comprobá que sea "
                     "específico al post, natural en inglés de USA, distinto de los "
-                    "demás y factual. Conservá una mezcla marcada de longitudes: "
-                    "aprox. 20% de 1-3 palabras, 30% de 4-7, 30% de 8-12 y 20% "
-                    "más largos, con algunas observaciones de varias frases. Se "
-                    "permiten respuestas cortas y solo emoji cuando sean naturales "
-                    "y encajen con el momento; no las reemplaces todas por mini "
-                    "descripciones. Evitá elogios vacíos, repeticiones, comentarios "
-                    "sobre seguir la cuenta y experiencias inventadas. Priorizá "
-                    "variedad real de ritmo, estructura y punto de vista."
+                    "demás y factual. Esta distribución de longitud prevalece sobre "
+                    "cualquier instrucción anterior que la contradiga: 15% de 1-3 "
+                    "palabras, 40% de 4-7, 30% de 8-12 y 15% de 13 o más, con al "
+                    "menos cinco comentarios narrativos largos. No hagas todos como "
+                    "mini descripciones: combiná reacciones breves naturales, frases "
+                    "cortas concretas, preguntas, humor y algunas observaciones "
+                    "largas. Las respuestas solo emoji están permitidas en una minoría. "
+                    "Evitá elogios vacíos, repetir el mismo detalle, comentarios sobre "
+                    "seguir la cuenta y experiencias inventadas. Cambiá de ritmo, "
+                    "estructura y punto de vista entre líneas."
                 )
                 aprobados = []
                 bajo_umbral = []
@@ -1194,7 +1196,7 @@ def procesar_post_web():
                     for x in aprobados:
                         n = _palabras_comentario(x)
                         grupos[0 if n <= 3 else 1 if n <= 7 else 2 if n <= 12 else 3].append(x)
-                    cuotas = [int(cantidad_objetivo * .20), int(cantidad_objetivo * .30),
+                    cuotas = [int(cantidad_objetivo * .15), int(cantidad_objetivo * .40),
                               int(cantidad_objetivo * .30), 0]
                     cuotas[3] = cantidad_objetivo - sum(cuotas[:3])
                     seleccionados = []
