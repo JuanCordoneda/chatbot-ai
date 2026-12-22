@@ -1512,7 +1512,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
     # En modo normal es lo que se pidió (menos la tolerancia), pero nunca más
     # que la propia cantidad pedida. Sin el min(), reemplazos de 7 o 12 se
     # reintentaban cuatro veces aunque ya hubieran entregado todo lo solicitado.
-    tolerancia_tanda = (0.65 if fast_mode and quality_audit
+    tolerancia_tanda = (0.50 if fast_mode and quality_audit
                         else _TOLERANCIA_TANDA)
     suficiente = (max(1, int(KEYWORD_CANTIDAD * 0.75)) if modo_keyword
                   else min(cantidad_pedida,
@@ -1567,9 +1567,10 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
     # Se puede degradar en caliente (ver el corte por max_tokens más abajo): si
     # una vuelta se fue entera en thinking, la siguiente piensa menos en vez de
     # repetir el mismo fracaso otras tres veces.
-    for intento in range(1, _MAX_INTENTOS + 1):
+    max_intentos = 1 if fast_mode and quality_audit else _MAX_INTENTOS
+    for intento in range(1, max_intentos + 1):
         if intento > 1:
-            print(f"[ai] {prev_motivo}, reintento {intento}/{_MAX_INTENTOS}"
+            print(f"[ai] {prev_motivo}, reintento {intento}/{max_intentos}"
                   + (f" — completando (ya hay {len(acumulados)})" if acumulados else ""),
                   flush=True)
             if hubo_error:
@@ -1715,7 +1716,7 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
             raise
         except Exception as e:
             # overloaded_error y otros transitorios de la API: reintentar desde cero
-            if intento == _MAX_INTENTOS:
+            if intento == max_intentos:
                 raise
             prev_motivo = f"error de API ({e})"
             hubo_error = True
@@ -1733,10 +1734,10 @@ def generar_comentarios_stream(caption: str, comentarios_existentes: list[str], 
         total = len(acumulados) + count
 
         # tanda completa (o último intento): la damos por buena
-        if total >= suficiente or intento == _MAX_INTENTOS:
+        if total >= suficiente or intento == max_intentos:
             if total < suficiente:
                 print(f"[ai] tanda entregada corta: {total} de {cantidad_pedida} "
-                      f"(se agotaron los {_MAX_INTENTOS} intentos)", flush=True)
+                      f"(se agotaron los {max_intentos} intentos)", flush=True)
             if descartados:
                 print(f"[ai] {descartados} repetidos descartados en total "
                       f"({total} comentarios únicos entregados)", flush=True)

@@ -942,7 +942,8 @@ def procesar_post_web():
 
             # El cliente todavía no se detectó (sale del post ya scrapeado), así
             # que la visión se imputa por cuenta/usuario nomás.
-            post_data = scrape_post(post_url, ligero=bool(keyword),
+            quality_fast = (quality_audit_requested or _es_cuenta_facu(account_id)) and not keyword
+            post_data = scrape_post(post_url, ligero=bool(keyword) or quality_fast,
                                     account_id=account_id, user_id=user_id)
             t_scrape = time.time() - t0
             print(f"[TIMING] scrape: {t_scrape:.2f}s", flush=True)
@@ -1051,7 +1052,6 @@ def procesar_post_web():
                 return
 
             t1 = time.time()
-            quality_fast = (quality_audit_requested or _es_cuenta_facu(account_id)) and not keyword
             print(f"[quality] fast_9plus={quality_fast} account_id={account_id} "
                   f"requested_by_admin={quality_audit_requested} keyword={bool(keyword)}",
                   flush=True)
@@ -1141,8 +1141,11 @@ def procesar_post_web():
                         "del 10% de la tanda. Priorizá el debate sobre cash out y la "
                         "opinión de Steve."
                     )
+                # Una única llamada evita el reintento lento. Se sobrepide para
+                # compensar que el modelo suele devolver menos líneas que las
+                # solicitadas; luego se recorta al objetivo exacto.
                 cantidad_generacion = max(
-                    cantidad_objetivo, int(cantidad_objetivo * 1.4) + 1)
+                    cantidad_objetivo, int(cantidad_objetivo * 2.0) + 1)
                 job["progreso"].append(
                     "Generación rápida con pauta editorial 9+; sin auditoría posterior.")
                 job["progreso"].append(
