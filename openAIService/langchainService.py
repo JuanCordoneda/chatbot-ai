@@ -1083,7 +1083,7 @@ def procesar_post_web():
                     quality_audit=auditar_9plus,
                     # El agente arma tandas grandes en segundo plano y usa el
                     # modelo estándar sin thinking para terminarlas rápido.
-                    fast_mode=automatic_agent,
+                    fast_mode=automatic_agent or auditar_9plus,
                 ):
                     if job["cancelado"]:
                         print(f"[jobs] {job_id} cancelado por el usuario: corto la generación", flush=True)
@@ -1144,7 +1144,7 @@ def procesar_post_web():
                 # Una tanda inicial amplia evita varias rondas secuenciales. La
                 # auditoría se divide en bloques paralelos, así el costo temporal
                 # no crece linealmente con la cantidad solicitada.
-                buffer_calidad = min(240, max(30, int(cantidad_objetivo * 1.8)))
+                buffer_calidad = min(360, max(50, int(cantidad_objetivo * 2.5)))
                 cantidad_candidatos = cantidad_objetivo + buffer_calidad
                 job["progreso"].append(
                     f"Generando {cantidad_candidatos} candidatos para seleccionar "
@@ -1155,7 +1155,7 @@ def procesar_post_web():
                         if faltan == 0:
                             break
                         cantidad_candidatos = min(
-                            240, max(30, faltan + int(faltan * 1.8)))
+                            360, max(50, int(faltan * 3.5)))
                         job["progreso"].append(
                             f"Ronda {revision + 1}: buscando {faltan} reemplazos "
                             f"entre {cantidad_candidatos} candidatos para mantener la nota 9+.")
