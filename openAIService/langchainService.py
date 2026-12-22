@@ -867,7 +867,7 @@ def procesar_post_web():
         from modules.post_processor import scrape_post
         from modules.ai_generator import (
             generar_comentarios_stream, GENERIC_CLIENT_ID, _COMENTARIOS_DEFAULT,
-            _auditar_tanda_facu, _es_cuenta_facu,
+            _es_cuenta_facu,
         )
         from modules.engagement_flow import (detectar_cliente, alias_owner,
                                              resolver_cliente_del_post)
@@ -1051,13 +1051,13 @@ def procesar_post_web():
                 return
 
             t1 = time.time()
-            auditar_9plus = (quality_audit_requested or _es_cuenta_facu(account_id)) and not keyword
-            print(f"[quality] audit_9plus={auditar_9plus} account_id={account_id} "
+            quality_fast = (quality_audit_requested or _es_cuenta_facu(account_id)) and not keyword
+            print(f"[quality] fast_9plus={quality_fast} account_id={account_id} "
                   f"requested_by_admin={quality_audit_requested} keyword={bool(keyword)}",
                   flush=True)
             cantidad_objetivo = (0 if evitar else
                                  _cantidad_a_pedir(_objetivos_del_post(ranges)))
-            if auditar_9plus and cantidad_objetivo <= 0:
+            if quality_fast and cantidad_objetivo <= 0:
                 # Sin cantidades configuradas, el generador usa su default; la
                 # auditoría debe exigir y completar esa misma tanda (normalmente 70).
                 cantidad_objetivo = _COMENTARIOS_DEFAULT
@@ -1080,10 +1080,10 @@ def procesar_post_web():
                     cantidad=(cantidad_objetivo if cantidad is None else cantidad),
                     account_id=account_id, user_id=user_id,
                     quality_feedback=feedback,
-                    quality_audit=auditar_9plus,
+                    quality_audit=quality_fast,
                     # El agente arma tandas grandes en segundo plano y usa el
                     # modelo estándar sin thinking para terminarlas rápido.
-                    fast_mode=automatic_agent or auditar_9plus,
+                    fast_mode=automatic_agent or quality_fast,
                 ):
                     if job["cancelado"]:
                         print(f"[jobs] {job_id} cancelado por el usuario: corto la generación", flush=True)
@@ -1112,195 +1112,59 @@ def procesar_post_web():
 
             job["progreso"].append(
                 "Generando comentarios con IA..." +
-                (" Se auditará la tanda antes de mostrarla." if auditar_9plus else ""))
+                (" Se aplicará la pauta rápida 9+." if quality_fast else ""))
 
-            if auditar_9plus:
-                evitar_revision = list(evitar or [])
+            if quality_fast:
+                # Ruta directa para cumplir el objetivo de latencia: el generador
+                # aplica la pauta editorial 9+ en una sola tanda; no se espera una
+                # auditoría posterior ni rondas de reemplazo.
                 feedback = (
-                    "Objetivo editorial de esta primera tanda: cada comentario debe "
-                    "alcanzar al menos 9/10 y sonar escrito por una persona distinta, "
-                    "no por un redactor. Usá el caption como contexto factual: no lo "
-                    "ignores para perseguir un detalle visual llamativo. Priorizá el "
-                    "tema central del post y repartí las ideas entre el resultado, el "
-                    "trabajo o proceso, el encaje/uso, preguntas útiles, humor leve y "
-                    "reacciones casuales. Ningún detalle incidental (por ejemplo humo, "
-                    "luz o música) debe dominar más del 10% de la tanda; no repitas el "
-                    "mismo chiste, metáfora o duda con palabras distintas. Evitá "
-                    "especular sobre cosas que el material no confirma y no inventes "
-                    "apodos, personajes o bromas internas ausentes del post, ni "
-                    "visitas, compras, experiencia personal o relación previa con la "
-                    "cuenta. Esta mezcla de longitudes prevalece sobre otras reglas: "
-                    "20% de 1-3 palabras, 40% de 4-7, 30% de 8-12 y 10% de 13 o más; "
-                    "solo unos pocos superan 20 palabras. Las reacciones cortas deben "
-                    "tener una idea completa; no uses solo emojis. No llenes cada "
-                    "línea con una descripción o comparación ingeniosa."
+                    "Objetivo editorial: cada comentario debe sonar natural, "
+                    "concreto y publicable, con calidad objetivo 9/10 o más. "
+                    "Priorizá el tema central del post. Repartí las ideas entre "
+                    "reacciones, observaciones, preguntas útiles, humor cuando "
+                    "encaje y opiniones breves. Evitá clichés, frases genéricas, "
+                    "moldes repetidos, slogans o apodos ausentes del post, "
+                    "experiencias inventadas, comentarios solo de emojis y "
+                    "referencias forzadas a edición o música. Cada línea corta "
+                    "debe expresar una idea completa y sonar distinta de las demás. "
+                    "Revisá y mejorá internamente antes de devolver la tanda; "
+                    "entregá solo los mejores comentarios, en la cantidad pedida."
                 )
-                aprobados = []
-                ultima_nota = None
-                ultima_auditoria = None
-                auditorias_realizadas = 0
-                max_auditorias = 2
-                siguiente_id = 1
-                # Una tanda inicial amplia evita varias rondas secuenciales. La
-                # auditoría se divide en bloques paralelos, así el costo temporal
-                # no crece linealmente con la cantidad solicitada.
-                buffer_calidad = min(360, max(50, int(cantidad_objetivo * 2.5)))
-                cantidad_candidatos = cantidad_objetivo + buffer_calidad
+                cantidad_generacion = max(cantidad_objetivo,
+                                          int(cantidad_objetivo / 0.9) + 1)
                 job["progreso"].append(
-                    f"Generando {cantidad_candidatos} candidatos para seleccionar "
-                    f"los {cantidad_objetivo} mejor puntuados.")
-                for revision in range(max_auditorias):
-                    if revision:
-                        faltan = max(0, cantidad_objetivo - len(aprobados))
-                        if faltan == 0:
-                            break
-                        cantidad_candidatos = min(
-                            360, max(50, int(faltan * 3.5)))
+                    "Generación rápida con pauta editorial 9+; sin auditoría posterior.")
+                job["progreso"].append(
+                    f"Preparando la tanda pedida de {cantidad_objetivo} comentarios.")
+                candidatos, cancelado = _generar_y_guardar_comentarios(
+                    list(evitar or []), feedback, retener=True,
+                    cantidad=cantidad_generacion)
+                if not cancelado:
+                    if len(candidatos) >= cantidad_objetivo:
+                        job["comentarios"] = candidatos[:cantidad_objetivo]
+                        job["meta"]["control_calidad"] = {
+                            "modo": "generación directa rápida",
+                            "auditoria_independiente": False,
+                            "nota": None,
+                        }
                         job["progreso"].append(
-                            f"Ronda {revision + 1}: buscando {faltan} reemplazos "
-                            f"entre {cantidad_candidatos} candidatos para mantener la nota 9+.")
-                    candidatos, cancelado = _generar_y_guardar_comentarios(
-                        evitar_revision, feedback, retener=True,
-                        cantidad=cantidad_candidatos)
-                    if cancelado:
-                        break
-                    if not candidatos:
-                        break
-                    job["current_chunk"] = ""
-                    job["progreso"].append(
-                        f"Auditoría editorial 9+ ({revision + 1}/{max_auditorias})...")
-                    auditoria = _auditar_tanda_facu(
-                        candidatos, caption=post_data.caption,
-                        transcription=post_data.transcription,
-                        photo_description=post_data.photo_description,
-                        account_id=account_id, user_id=user_id,
-                        client_id=prompt_client_id, shortcode=post_data.shortcode)
-                    auditorias_realizadas += 1
-                    ultima_nota = auditoria["score"]
-                    ultima_auditoria = auditoria
-                    items = {int(x["index"]): x for x in auditoria["comment_scores"]}
-                    for indice, comentario in enumerate(candidatos, 1):
-                        item = items.get(indice, {})
-                        angulo = str(item.get("angle", "other")).strip().lower()
-                        if angulo not in {"result", "craft", "fit_use", "question",
-                                          "humor", "reaction", "visual_audio", "other"}:
-                            angulo = "other"
-                        registro = {"texto": comentario, "score": item.get("score", 0),
-                                    "issue": item.get("issue", ""), "indice": siguiente_id,
-                                    "angulo": angulo}
-                        siguiente_id += 1
-                        if not item.get("critical") and registro["score"] >= 9:
-                            aprobados.append(registro)
-                    evitar_revision.extend(candidatos)
-                    if len(aprobados) >= cantidad_objetivo:
-                        break
-                    if revision + 1 < max_auditorias:
-                        job["progreso"].append(
-                            f"Aprobaron {len(aprobados)} con 9/10 o más; "
-                            f"faltan {cantidad_objetivo - len(aprobados)} para completar la tanda.")
-                        feedback = (
-                            "ESTÁNDAR OBLIGATORIO: cada comentario debe merecer 9/10 o más. "
-                            "Mejorá precisión, naturalidad y originalidad; eliminá moldes "
-                            "parecidos, comentarios genéricos y detalles secundarios. "
-                            "No repitas ni parafrasees lo ya generado.\n" +
-                            (auditoria["feedback"] + "\n" if auditoria["feedback"] else "") +
-                            f"Generá {cantidad_objetivo - len(aprobados)} comentarios nuevos "
-                            "de calidad sobresaliente; todos los candidatos serán auditados.")
-                if job["cancelado"]:
-                    job["comentarios"] = []
-                else:
-                    # Selecciona exclusivamente comentarios que alcanzaron 9/10.
-                    # Elegir por calidad dentro de varios rangos de longitud evita
-                    # que ordenar solo por nota convierta la tanda en 70 comentarios
-                    # largos y parecidos.
-                    def _palabras_comentario(x):
-                        return len(str(x["texto"]).split())
-
-                    grupos = [[], [], [], []]
-                    for x in aprobados:
-                        n = _palabras_comentario(x)
-                        grupos[0 if n <= 3 else 1 if n <= 7 else 2 if n <= 12 else 3].append(x)
-                    cuotas = [int(cantidad_objetivo * .20), int(cantidad_objetivo * .40),
-                              int(cantidad_objetivo * .30), 0]
-                    cuotas[3] = cantidad_objetivo - sum(cuotas[:3])
-                    seleccionados = []
-                    usados = set()
-                    angulos = {}
-                    max_por_angulo = max(8, int(cantidad_objetivo * .25 + .5))
-                    for grupo, cuota in zip(grupos, cuotas):
-                        grupo.sort(key=lambda x: x["score"], reverse=True)
-                        elegidos = []
-                        for x in grupo:
-                            if len(elegidos) >= cuota:
-                                break
-                            angulo = x.get("angulo", "other")
-                            if angulos.get(angulo, 0) < max_por_angulo:
-                                elegidos.append(x)
-                                angulos[angulo] = angulos.get(angulo, 0) + 1
-                        if len(elegidos) < cuota:
-                            for x in grupo:
-                                if len(elegidos) >= cuota:
-                                    break
-                                if x["indice"] not in {e["indice"] for e in elegidos}:
-                                    elegidos.append(x)
-                                    angulos[x.get("angulo", "other")] = angulos.get(x.get("angulo", "other"), 0) + 1
-                        seleccionados.extend(elegidos)
-                        usados.update(x["indice"] for x in elegidos)
-                    if len(seleccionados) < cantidad_objetivo:
-                        resto = sorted((x for x in aprobados if x["indice"] not in usados),
-                                       key=lambda x: x["score"], reverse=True)
-                        extras = []
-                        for x in resto:
-                            if len(extras) + len(seleccionados) >= cantidad_objetivo:
-                                break
-                            if angulos.get(x["angulo"], 0) < max_por_angulo:
-                                extras.append(x)
-                                angulos[x["angulo"]] = angulos.get(x["angulo"], 0) + 1
-                        if len(extras) + len(seleccionados) < cantidad_objetivo:
-                            extra_ids = {x["indice"] for x in extras}
-                            extras.extend(x for x in resto if x["indice"] not in extra_ids
-                                          and len(extras) + len(seleccionados) < cantidad_objetivo)
-                        seleccionados.extend(extras)
-                        usados.update(x["indice"] for x in extras)
-                    seleccionados.sort(key=lambda x: x["indice"])
-                if not job["cancelado"] and len(seleccionados) >= cantidad_objetivo:
-                    seleccionados = seleccionados[:cantidad_objetivo]
-                    job["comentarios"] = [x["texto"] for x in seleccionados]
-                    nota_final = sum(x["score"] for x in seleccionados) / len(seleccionados)
-                    bajo_9_entregados = sum(x["score"] < 9 for x in seleccionados)
-                    job["meta"]["auditoria_comentarios"] = {
-                        "score": round(nota_final, 1),
-                        "aprobada": bajo_9_entregados == 0,
-                        "criterios": (ultima_auditoria or {}).get("criterion_scores", {}),
-                        "puntajes_individuales": [
-                            {"indice": i, "score": x["score"], "critico": False,
-                             "observacion": x.get("issue", ""),
-                             "angulo": x.get("angulo", "other")}
-                            for i, x in enumerate(seleccionados, 1)
-                        ],
-                        "comentarios_menor_a_9": bajo_9_entregados,
-                        "incumplimientos_criticos": 0,
-                    }
-                    if bajo_9_entregados:
-                        job["progreso"].append(
-                            f"⚠️ Tanda completa: {len(job['comentarios'])} comentarios. "
-                            f"{bajo_9_entregados} quedaron por debajo de 9/10; "
-                            f"se hicieron {max(0, auditorias_realizadas - 1)} rondas de reemplazo.")
+                            f"✅ Tanda completa: {len(job['comentarios'])} comentarios "
+                            "generados con pauta editorial 9+."
+                        )
                     else:
-                        job["progreso"].append(
-                            f"✅ Tanda completa: {len(job['comentarios'])} comentarios, "
-                            f"todos con 9/10 o más (promedio {nota_final:.1f}/10).")
-                elif not job["cancelado"]:
-                    job["comentarios"] = []
-                    motivo = (f"No se pudo completar la tanda solicitada con comentarios de 9/10 o más "
-                              f"tras {max_auditorias} auditorías "
-                              f"(última nota de tanda: {ultima_nota if ultima_nota is not None else 'sin nota'}/10). "
-                              "No se pudo completar la cantidad pedida; volvé a generar para reintentar.")
-                    job["error"] = motivo
-                    job["error_info"] = {"mensaje": motivo, "motivo": "quality_rejected",
-                                         "reintentable": True}
-                    job["done"] = True
-                    return
+                        job["comentarios"] = []
+                        motivo = (
+                            f"La generación rápida devolvió {len(candidatos)} de "
+                            f"{cantidad_objetivo} comentarios. Volvé a intentar."
+                        )
+                        job["error"] = motivo
+                        job["error_info"] = {
+                            "mensaje": motivo, "motivo": "incomplete_generation",
+                            "reintentable": True,
+                        }
+                        job["done"] = True
+                        return
             else:
                 _generar_y_guardar_comentarios(evitar)
             # Modo palabra clave: lo que la IA aporta son las FORMAS de escritura;
