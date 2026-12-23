@@ -867,7 +867,7 @@ def procesar_post_web():
         from modules.post_processor import scrape_post
         from modules.ai_generator import (
             generar_comentarios_stream, GENERIC_CLIENT_ID, _COMENTARIOS_DEFAULT,
-            _es_cuenta_facu, _auditar_tanda_facu,
+            _es_cuenta_facu,
         )
         from modules.engagement_flow import (detectar_cliente, alias_owner,
                                              resolver_cliente_del_post)
@@ -1141,70 +1141,43 @@ def procesar_post_web():
                         "del 10% de la tanda. Priorizá el debate sobre cash out y la "
                         "opinión de Steve."
                     )
+                # Una única llamada evita el reintento lento. Se sobrepide para
+                # compensar que el modelo suele devolver menos líneas que las
+                # solicitadas; luego se recorta al objetivo exacto.
+                cantidad_generacion = max(
+                    cantidad_objetivo, int(cantidad_objetivo * 2.0) + 1)
                 job["progreso"].append(
-                    "Generando y auditando por tandas; se mostrarán solo comentarios aprobados.")
+                    "Generación rápida con pauta editorial 9+; sin auditoría posterior.")
                 job["progreso"].append(
                     f"Preparando la tanda pedida de {cantidad_objetivo} comentarios.")
-                aceptados = []
-                candidatos_vistos = []
-                feedback_ronda = feedback
-                max_rondas = 8
-                cancelado = False
-                for ronda in range(1, max_rondas + 1):
-                    if len(aceptados) >= cantidad_objetivo or job["cancelado"]:
-                        break
-                    faltan = cantidad_objetivo - len(aceptados)
-                    cantidad_lote = min(40, max(24, faltan * 2))
-                    candidatos, cancelado = _generar_y_guardar_comentarios(
-                        list(evitar or []) + candidatos_vistos,
-                        feedback_ronda, retener=True, cantidad=cantidad_lote)
-                    if cancelado or not candidatos:
-                        break
-                    candidatos_vistos.extend(candidatos)
-                    auditoria = _auditar_tanda_facu(
-                        candidatos, caption=post_data.caption,
-                        transcription=post_data.transcription,
-                        photo_description=post_data.photo_description,
-                        account_id=account_id, user_id=user_id,
-                        client_id=prompt_client_id, shortcode=post_data.shortcode)
-                    aprobados_ronda = [
-                        candidatos[int(item["index"]) - 1]
-                        for item in auditoria["comment_scores"]
-                        if item["score"] >= 9 and not item.get("critical")
-                    ]
-                    aceptados.extend(aprobados_ronda[:faltan])
-                    # El SSE emite cada comentario ya aprobado mientras corre la
-                    # siguiente tanda, sin mostrar candidatos pendientes.
-                    job["comentarios"] = list(aceptados)
-                    job["progreso"].append(
-                        f"Tanda {ronda}: {len(aprobados_ronda)} aprobados; "
-                        f"{len(aceptados)}/{cantidad_objetivo} listos (9/10 o más).")
-                    feedback_ronda = feedback + "\n\n" + auditoria.get("feedback", "")
-
-                if len(aceptados) >= cantidad_objetivo:
-                    job["comentarios"] = aceptados[:cantidad_objetivo]
-                    job["meta"]["control_calidad"] = {
-                        "modo": "auditoría individual por tandas",
-                        "auditoria_independiente": True,
-                        "umbral_minimo": 9,
-                        "aprobados": len(job["comentarios"]),
-                    }
-                    job["progreso"].append(
-                        f"✅ Auditoría aprobada: {len(job['comentarios'])} comentarios "
-                        "con nota individual 9/10 o más.")
-                elif not cancelado and not job["cancelado"]:
-                    motivo = (
-                        f"La auditoría aprobó {len(aceptados)} de {cantidad_objetivo} "
-                        f"comentarios después de {max_rondas} tandas. "
-                        "No se completó la cantidad con el umbral de 9/10."
-                    )
-                    job["error"] = motivo
-                    job["error_info"] = {
-                        "mensaje": motivo, "motivo": "incomplete_generation",
-                        "reintentable": True,
-                    }
-                    job["done"] = True
-                    return
+                candidatos, cancelado = _generar_y_guardar_comentarios(
+                    list(evitar or []), feedback, retener=True,
+                    cantidad=cantidad_generacion)
+                if not cancelado:
+                    if len(candidatos) >= cantidad_objetivo:
+                        job["comentarios"] = candidatos[:cantidad_objetivo]
+                        job["meta"]["control_calidad"] = {
+                            "modo": "generación directa rápida",
+                            "auditoria_independiente": False,
+                            "nota": None,
+                        }
+                        job["progreso"].append(
+                            f"✅ Tanda completa: {len(job['comentarios'])} comentarios "
+                            "generados con pauta editorial 9+."
+                        )
+                    else:
+                        job["comentarios"] = []
+                        motivo = (
+                            f"La generación rápida devolvió {len(candidatos)} de "
+                            f"{cantidad_objetivo} comentarios. Volvé a intentar."
+                        )
+                        job["error"] = motivo
+                        job["error_info"] = {
+                            "mensaje": motivo, "motivo": "incomplete_generation",
+                            "reintentable": True,
+                        }
+                        job["done"] = True
+                        return
             else:
                 _generar_y_guardar_comentarios(evitar)
             # Modo palabra clave: lo que la IA aporta son las FORMAS de escritura;
